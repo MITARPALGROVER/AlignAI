@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "AlignAI",
+  "version": "1.0.0",
+  "description": "Fetch Figma specs, compare against live DOM CSS with OpenRouter, and annotate differences.",
+  "permissions": ["activeTab", "scripting", "storage", "tabs"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "host_permissions": ["https://api.figma.com/*", "https://openrouter.ai/*"],
+  "action": {
+    "default_title": "AlignAI",
+    "default_popup": "popup.html"
+  },
+  "icons": {
+    "128": "icons/icon128.png"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": ["styles/overlay.css"],
+      "matches": ["<all_urls>"]
+    }
+  ]
+}

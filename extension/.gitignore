@@ -1,0 +1,26 @@
+# Added by code-review-graph
+.code-review-graph/
+
+# Dependencies
+node_modules/
+
+# Build Output
+dist/
+dist.zip
+build/
+.agents
+
+# Testing
+coverage/
+
+# Environment Variables
+.env
+.env.local
+
+# Unpacked Extensions / Assets
+*.zip
+*.log
+.DS_Store
+PITCH_SCRIPT.md
+service-design-page.html
+figma-test-page.html

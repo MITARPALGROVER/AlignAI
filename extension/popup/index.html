@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AlignAI UI Review Assistant</title>
+    <style>
+      :root {
+        --bg: #0a1f1d;
+        --surface: #103530;
+        --surface-2: #164842;
+        --line: #1f6b62;
+        --text: #ecfdf8;
+        --muted: #9fd9cf;
+        --accent: #42d6a4;
+        --warn: #f7b955;
+        --danger: #ff7d7d;
+      }
+
+      body {
+        margin: 0;
+        background: radial-gradient(circle at top right, #1c4f47 0%, #061413 60%);
+        color: var(--text);
+        font-family: "Trebuchet MS", "Segoe UI", sans-serif;
+        width: 420px;
+      }
+
+      .wrap {
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      h1 {
+        margin: 0;
+        font-size: 15px;
+        letter-spacing: 0.2px;
+      }
+
+      p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .panel {
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: linear-gradient(160deg, #103530, #0a2a27);
+        padding: 10px;
+      }
+
+      .row {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+      }
+
+      .row + .row {
+        margin-top: 8px;
+      }
+
+      label {
+        font-size: 12px;
+        color: var(--muted);
+      }
+
+      input[type="file"] {
+        font-size: 11px;
+        color: var(--text);
+        max-width: 230px;
+      }
+
+      button {
+        border: 1px solid #2b7f73;
+        border-radius: 8px;
+        background: var(--surface-2);
+        color: var(--text);
+        padding: 7px 9px;
+        font-size: 11px;
+        cursor: pointer;
+      }
+
+      button:hover {
+        background: #1e5c53;
+      }
+
+      .status {
+        font-size: 12px;
+        min-height: 14px;
+      }
+
+      .ok {
+        color: var(--accent);
+      }
+
+      .warn {
+        color: var(--warn);
+      }
+
+      .error {
+        color: var(--danger);
+      }
+
+      .summary {
+        font-size: 12px;
+        line-height: 1.4;
+        color: var(--text);
+      }
+
+      .viewer {
+        border: 1px dashed var(--line);
+        border-radius: 8px;
+        overflow: hidden;
+      }
+
+      canvas {
+        display: block;
+        width: 100%;
+        background: #0b1716;
+      }
+
+      .issues {
+        max-height: 190px;
+        overflow: auto;
+        font-size: 11px;
+        line-height: 1.35;
+      }
+
+      .issue {
+        padding: 6px;
+        border-radius: 7px;
+        border: 1px solid #25574f;
+        background: #0d2a27;
+      }
+
+      .issue + .issue {
+        margin-top: 6px;
+      }
+
+      .meta {
+        color: var(--muted);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <h1>AlignAI UI Review Assistant</h1>
+      <p>Compare a Figma reference export with the live implemented screen and annotate UI mismatches.</p>
+
+      <div class="panel">
+        <div class="row">
+          <label for="reference-image">Figma Reference</label>
+          <input id="reference-image" type="file" accept="image/*" />
+        </div>
+        <div class="row">
+          <button id="capture-tab">Capture Implemented Screen</button>
+          <button id="run-review">Run AI Review</button>
+          <button id="load-last">Load Last Review</button>
+        </div>
+        <div id="status" class="status warn">Upload a reference and capture the implemented screen.</div>
+      </div>
+
+      <div class="panel summary" id="summary">No review yet.</div>
+
+      <div class="panel viewer">
+        <canvas id="annotation-canvas" width="900" height="620"></canvas>
+      </div>
+
+      <div class="panel issues" id="issues"></div>
+    </div>
+
+    <script type="module" src="./index.js"></script>
+  </body>
+</html>

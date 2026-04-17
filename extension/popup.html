@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AlignAI</title>
+  <link rel="stylesheet" href="styles/popup.css">
+</head>
+<body>
+  <main class="popup-shell">
+    <header class="popup-header">
+      <h1>AlignAI</h1>
+      <p>Design accuracy review for live pages</p>
+    </header>
+
+    <details class="section" open>
+      <summary>Section 1 - Settings</summary>
+      <div class="section-body">
+        <label for="figmaToken">Figma API Token</label>
+        <input id="figmaToken" type="password" autocomplete="off" placeholder="figd_xxxxx">
+
+        <label for="openrouterKey">OpenRouter API Key</label>
+        <input id="openrouterKey" type="password" autocomplete="off" placeholder="sk-or-v1-xxxx">
+
+        <button id="testOpenrouter" class="btn btn-ghost" type="button">Test OpenRouter</button>
+        <p id="apiStatus" class="api-status" aria-live="polite"></p>
+      </div>
+    </details>
+
+    <section class="section">
+      <h2>Section 2 - Design Source</h2>
+      <div class="section-body">
+        <label for="figmaUrl">Figma Frame / Node URL</label>
+        <input id="figmaUrl" type="text" placeholder="https://www.figma.com/file/FILEKEY/Name?node-id=12:34">
+        <p class="api-status visible status-info">
+          Full-page mode: AlignAI will inspect the opened page and auto-map DOM elements to Figma components.
+        </p>
+      </div>
+    </section>
+
+    <section class="section">
+      <h2>Section 3 - Action</h2>
+      <div class="section-body">
+        <div class="action-row">
+          <button id="runReview" class="btn btn-primary" type="button">
+            <span id="runReviewLabel">Run Review</span>
+            <span id="runSpinner" class="spinner" aria-hidden="true"></span>
+          </button>
+          <button id="resetSession" class="btn btn-secondary" type="button">Reset Session</button>
+        </div>
+        <div id="reviewProgress" class="review-progress" aria-live="polite" aria-hidden="true">
+          <div class="review-progress-head">
+            <span id="reviewProgressLabel">Preparing review...</span>
+            <span id="reviewProgressValue">0%</span>
+          </div>
+          <div class="review-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="Preparing review...">
+            <span id="reviewProgressFill" class="review-progress-fill"></span>
+          </div>
+        </div>
+        <p id="inlineError" class="inline-error" role="alert" aria-live="polite"></p>
+      </div>
+    </section>
+
+    <section class="section">
+      <h2>Section 4 - Results Panel</h2>
+      <div class="section-body results">
+        <div class="result-head">
+          <strong id="matchScore">--</strong>
+          <p id="summary">Run a review to see results.</p>
+        </div>
+        <div id="issuesList" class="issues-list"></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="popup.js"></script>
+</body>
+</html>
