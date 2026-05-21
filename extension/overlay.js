@@ -7,7 +7,8 @@
   let activeTooltip = null;
   let overlayHost = null;
   let overlayRoot = null;
-  const BADGE_SIZE = 32;
+  let activeClickHighlight = null;
+  const BADGE_SIZE = 30;
 
   function logError(context, error, meta) {
     const normalizedError = error instanceof Error
@@ -48,6 +49,12 @@
     if (message.action === "clear-overlays") {
       clearOverlays();
       sendResponse({ ok: true });
+      return true;
+    }
+
+    if (message.action === "highlight-overlay") {
+      const result = highlightElementOnPage(message.selector);
+      sendResponse(result);
       return true;
     }
 
@@ -107,7 +114,8 @@
       renderedCount += 1;
 
       const marker = document.createElement("div");
-      marker.className = `pp-annotation pp-annotation-box pp-${normalizeSeverity(group.severity)}`;
+      marker.className = `pp-annotation pp-highlight-outline pp-${normalizeSeverity(group.severity)}-outline`;
+      marker.setAttribute("data-selector", String(group.selector || ""));
       marker.style.top = `${Math.max(0, docTop)}px`;
       marker.style.left = `${Math.max(0, docLeft)}px`;
       marker.style.width = `${Math.max(1, rect.width)}px`;
@@ -117,15 +125,18 @@
       const badge = document.createElement("button");
       badge.type = "button";
       badge.className = `pp-annotation pp-annotation-badge pp-${normalizeSeverity(group.severity)}`;
-      const viewportRight = window.scrollX + window.innerWidth;
       const preferredLeft = docLeft + rect.width - Math.round(BADGE_SIZE * 0.35);
+      const minLeft = window.scrollX + 8;
+      const maxLeft = window.scrollX + window.innerWidth - BADGE_SIZE - 8;
       const clampedLeft = Math.min(
-        viewportRight - BADGE_SIZE - 8,
-        Math.max(8, preferredLeft)
+        maxLeft,
+        Math.max(minLeft, preferredLeft)
       );
 
-      badge.style.top = `${Math.max(8, docTop - Math.round(BADGE_SIZE * 0.45))}px`;
-      badge.style.left = `${Math.max(8, clampedLeft)}px`;
+      const preferredTop = docTop - Math.round(BADGE_SIZE * 0.45);
+      const minTop = window.scrollY + 8;
+      badge.style.top = `${Math.max(minTop, preferredTop)}px`;
+      badge.style.left = `${Math.max(minLeft, clampedLeft)}px`;
       badge.textContent = badgeLabel(renderedCount);
       badge.title = `${group.issues.length} issue${group.issues.length === 1 ? "" : "s"} on ${group.selector}`;
 
@@ -146,6 +157,11 @@
       activeTooltip = null;
     }
 
+    if (activeClickHighlight) {
+      activeClickHighlight.classList.remove("pp-highlight-active");
+      activeClickHighlight = null;
+    }
+
     if (overlayHost) {
       overlayHost.remove();
       overlayHost = null;
@@ -161,19 +177,7 @@
 
     const styleTag = document.createElement("style");
     styleTag.id = "pp-styles";
-
-    let cssText = "";
-    try {
-      const response = await fetch(chrome.runtime.getURL("styles/overlay.css"));
-      if (response.ok) {
-        cssText = await response.text();
-      }
-    } catch (error) {
-      logError("ensureStyles fetch failed", error);
-      cssText = "";
-    }
-
-    styleTag.textContent = cssText || defaultOverlayCss();
+    styleTag.textContent = defaultOverlayCss();
     root.appendChild(styleTag);
   }
 
@@ -212,15 +216,15 @@
     title.className = "pp-title";
     title.textContent = "AlignAI Results";
 
-    const meta = document.createElement("p");
-    meta.className = "pp-count";
+    const count = document.createElement("span");
+    count.className = "pp-panel-count";
     const matchText = Number.isFinite(result.matchScore)
       ? `${Math.max(0, Math.min(100, Math.round(result.matchScore)))}% match`
       : "Match unavailable";
-    meta.textContent = `${matchText} | Issues: ${result.issues.length} | Highlighted: ${matchedIssueCount}`;
+    count.textContent = `${matchText} | Issues: ${result.issues.length} | Highlighted: ${matchedIssueCount}`;
 
     const summary = document.createElement("p");
-    summary.className = "pp-summary";
+    summary.className = "pp-panel-summary";
     summary.textContent = result.summary || "Review complete.";
 
     const list = document.createElement("div");
@@ -258,7 +262,7 @@
     actions.appendChild(openBtn);
 
     header.appendChild(title);
-    header.appendChild(meta);
+    header.appendChild(count);
     header.appendChild(summary);
 
     drawer.appendChild(header);
@@ -300,11 +304,16 @@
     const actions = document.createElement("div");
     actions.className = "pp-issue-actions";
 
+    const canHighlight = Boolean(resolveBestElementBySelector(issue.selector));
+
     const highlightBtn = document.createElement("button");
     highlightBtn.type = "button";
     highlightBtn.className = "pp-annotation pp-action-btn pp-action-highlight";
     highlightBtn.textContent = "Highlight";
-    highlightBtn.disabled = !resolveBestElementBySelector(issue.selector);
+    highlightBtn.disabled = !canHighlight;
+    highlightBtn.title = canHighlight
+      ? `Highlight ${issue.selector || "element"} on page`
+      : "Cannot highlight — no matching element found on this page";
     highlightBtn.addEventListener("click", () => {
       if (issue.selector) {
         highlightElementOnPage(issue.selector);
@@ -333,6 +342,16 @@
     card.appendChild(reason);
     card.appendChild(fix);
     card.appendChild(actions);
+
+    // Show a hint below when highlight is unavailable
+    if (!canHighlight) {
+      const hint = document.createElement("span");
+      hint.className = "pp-no-selector-hint";
+      hint.textContent = issue.selector
+        ? `\u26a0\ufe0f «${issue.selector}\u00bb not found on page`
+        : "\u26a0\ufe0f No selector provided by the AI for this issue.";
+      card.appendChild(hint);
+    }
 
     return card;
   }
@@ -375,22 +394,27 @@
   function highlightElementOnPage(selector) {
     const element = resolveBestElementBySelector(selector);
     if (!element) {
-      return;
+      return {
+        ok: false,
+        error: "Element not found on this page. Check selector and rerun review."
+      };
     }
 
-    const previousOutline = element.style.outline;
-    const previousOffset = element.style.outlineOffset;
-    const previousTransition = element.style.transition;
-
-    element.style.transition = "outline 120ms ease-in-out";
-    element.style.outline = "3px solid #ef4444";
-    element.style.outlineOffset = "2px";
+    try {
+      element.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+        inline: "nearest"
+      });
+    } catch {
+      // Ignore scroll errors and still attempt highlight.
+    }
 
     window.setTimeout(() => {
-      element.style.outline = previousOutline;
-      element.style.outlineOffset = previousOffset;
-      element.style.transition = previousTransition;
-    }, 700);
+      emphasizeExistingHighlight(selector, element);
+    }, 180);
+
+    return { ok: true };
   }
 
   function resolveBestElementBySelector(selector) {
@@ -398,20 +422,57 @@
       return null;
     }
 
-    let candidates = [];
-    try {
-      candidates = Array.from(document.querySelectorAll(selector));
-    } catch {
-      return null;
+    const selectorVariants = buildSelectorVariants(selector);
+    for (const variant of selectorVariants) {
+      let candidates = [];
+      try {
+        candidates = Array.from(document.querySelectorAll(variant));
+      } catch {
+        continue;
+      }
+
+      const visible = candidates.filter((element) => isVisibleElement(element));
+      if (!visible.length) {
+        continue;
+      }
+
+      visible.sort((a, b) => scoreElementForHighlight(b) - scoreElementForHighlight(a));
+      return visible[0] || null;
     }
 
-    const visible = candidates.filter((element) => isVisibleElement(element));
-    if (!visible.length) {
-      return null;
+    return null;
+  }
+
+  function buildSelectorVariants(selector) {
+    const base = String(selector || "").trim();
+    if (!base) {
+      return [];
     }
 
-    visible.sort((a, b) => scoreElementForHighlight(b) - scoreElementForHighlight(a));
-    return visible[0] || null;
+    const variants = new Set();
+    variants.add(base);
+
+    const withoutPseudoIndex = base
+      .replace(/:nth-of-type\(\d+\)/gi, "")
+      .replace(/:nth-child\(\d+\)/gi, "")
+      .replace(/::?[a-z-]+(\([^)]*\))?/gi, "");
+
+    const normalizedCombinators = withoutPseudoIndex.replace(/\s*>\s*/g, " ").replace(/\s+/g, " ").trim();
+    if (normalizedCombinators) {
+      variants.add(normalizedCombinators);
+    }
+
+    const withoutClasses = normalizedCombinators.replace(/\.[a-z0-9_-]+/gi, "").replace(/\s+/g, " ").trim();
+    if (withoutClasses) {
+      variants.add(withoutClasses);
+    }
+
+    const firstSegment = normalizedCombinators.split(",")[0].trim();
+    if (firstSegment) {
+      variants.add(firstSegment);
+    }
+
+    return Array.from(variants).filter(Boolean);
   }
 
   function isVisibleElement(element) {
@@ -434,7 +495,16 @@
 
   function scoreElementForHighlight(element) {
     const rect = element.getBoundingClientRect();
-    let score = rect.width * rect.height;
+    const area = rect.width * rect.height;
+    let score = Math.min(120000, area * 0.35);
+
+    if (area > 280000) {
+      score -= Math.min(140000, area * 0.12);
+    }
+
+    if (area >= 800 && area <= 220000) {
+      score += 60000;
+    }
 
     if (rect.top >= 0 && rect.top <= window.innerHeight) {
       score += 450000;
@@ -452,7 +522,86 @@
       score += 8000;
     }
 
+    const centerX = window.innerWidth / 2;
+    const centerY = window.innerHeight / 2;
+    const elementCenterX = rect.left + (rect.width / 2);
+    const elementCenterY = rect.top + (rect.height / 2);
+    const distance = Math.hypot(elementCenterX - centerX, elementCenterY - centerY);
+    score -= Math.min(180000, distance * 110);
+
     return score;
+  }
+
+  function emphasizeExistingHighlight(selector, element) {
+    if (!(element instanceof HTMLElement) || !overlayRoot) {
+      return;
+    }
+
+    const marker = resolveHighlightMarker(selector, element);
+    if (!marker) {
+      return;
+    }
+
+    const rect = element.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      marker.style.top = `${Math.max(0, window.scrollY + rect.top)}px`;
+      marker.style.left = `${Math.max(0, window.scrollX + rect.left)}px`;
+      marker.style.width = `${Math.max(1, rect.width)}px`;
+      marker.style.height = `${Math.max(1, rect.height)}px`;
+    }
+
+    if (activeClickHighlight) {
+      activeClickHighlight.classList.remove("pp-highlight-active");
+      activeClickHighlight = null;
+    }
+
+    marker.classList.add("pp-highlight-active");
+    activeClickHighlight = marker;
+
+    window.setTimeout(() => {
+      marker.classList.remove("pp-highlight-active");
+      if (activeClickHighlight === marker) {
+        activeClickHighlight = null;
+      }
+    }, 1700);
+  }
+
+  function resolveHighlightMarker(selector, element) {
+    if (!overlayRoot) {
+      return null;
+    }
+
+    const markers = Array.from(overlayRoot.querySelectorAll(".pp-highlight-outline"));
+    if (!markers.length) {
+      return null;
+    }
+
+    const targetSelector = String(selector || "").trim();
+    if (targetSelector) {
+      const direct = markers.find((marker) => String(marker.getAttribute("data-selector") || "") === targetSelector);
+      if (direct) {
+        return direct;
+      }
+    }
+
+    const rect = element.getBoundingClientRect();
+    const targetCx = rect.left + (rect.width / 2);
+    const targetCy = rect.top + (rect.height / 2);
+
+    let best = null;
+    let bestDistance = Number.POSITIVE_INFINITY;
+    for (const marker of markers) {
+      const markerRect = marker.getBoundingClientRect();
+      const markerCx = markerRect.left + (markerRect.width / 2);
+      const markerCy = markerRect.top + (markerRect.height / 2);
+      const distance = Math.hypot(markerCx - targetCx, markerCy - targetCy);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = marker;
+      }
+    }
+
+    return best;
   }
 
   function toggleTooltip(group, badge) {
@@ -468,61 +617,81 @@
     const primary = issues[0] || null;
 
     const property = document.createElement("strong");
-    property.className = "pp-property";
+    property.className = "pp-tooltip-property";
     property.textContent = issues.length > 1
       ? `${issues.length} issues on ${truncateSelector(group && group.selector ? group.selector : "element")}`
       : String(primary && primary.property ? primary.property : "issue");
     tooltip.appendChild(property);
 
     if (!issues.length) {
-      const empty = document.createElement("p");
-      empty.className = "pp-values";
-      empty.textContent = "No issue details available.";
+      const empty = document.createElement("div");
+      empty.className = "pp-tooltip-diff";
+
+      const figma = document.createElement("span");
+      figma.className = "pp-tooltip-figma";
+      figma.textContent = "Figma: n/a";
+
+      const dom = document.createElement("span");
+      dom.className = "pp-tooltip-dom";
+      dom.textContent = "DOM: n/a";
+
+      empty.appendChild(figma);
+      empty.appendChild(dom);
       tooltip.appendChild(empty);
     } else if (issues.length === 1) {
-      const values = document.createElement("p");
-      values.className = "pp-values";
-      values.textContent = `Figma: ${primary.figmaValue || "n/a"} | Implemented: ${primary.implementedValue || "n/a"}`;
+      const values = document.createElement("div");
+      values.className = "pp-tooltip-diff";
+
+      const figma = document.createElement("span");
+      figma.className = "pp-tooltip-figma";
+      figma.textContent = `Figma: ${primary.figmaValue || "n/a"}`;
+
+      const dom = document.createElement("span");
+      dom.className = "pp-tooltip-dom";
+      dom.textContent = `DOM: ${primary.implementedValue || "n/a"}`;
+
+      values.appendChild(figma);
+      values.appendChild(dom);
 
       const fix = document.createElement("code");
-      fix.className = "pp-fix";
+      fix.className = "pp-tooltip-fix";
       fix.textContent = String(primary.fix || "No suggested fix.");
 
       tooltip.appendChild(values);
       tooltip.appendChild(fix);
     } else {
       issues.slice(0, 4).forEach((issue, index) => {
-        const item = document.createElement("p");
-        item.className = "pp-values";
-        item.textContent = `${index + 1}. ${String(issue.property || "issue")}: ${issue.figmaValue || "n/a"} vs ${issue.implementedValue || "n/a"}`;
+        const item = document.createElement("div");
+        item.className = "pp-tooltip-diff";
+
+        const figma = document.createElement("span");
+        figma.className = "pp-tooltip-figma";
+        figma.textContent = `${index + 1}. ${String(issue.property || "issue")} -> Figma: ${issue.figmaValue || "n/a"}`;
+
+        const dom = document.createElement("span");
+        dom.className = "pp-tooltip-dom";
+        dom.textContent = `DOM: ${issue.implementedValue || "n/a"}`;
+
+        item.appendChild(figma);
+        item.appendChild(dom);
         tooltip.appendChild(item);
       });
 
       if (issues.length > 4) {
-        const more = document.createElement("p");
-        more.className = "pp-values";
-        more.textContent = `+${issues.length - 4} more issues in side panel`;
+        const more = document.createElement("span");
+        more.className = "pp-tooltip-dom";
+        more.textContent = `+${issues.length - 4} more issues`;
         tooltip.appendChild(more);
       }
 
       const selectorText = document.createElement("code");
-      selectorText.className = "pp-fix";
+      selectorText.className = "pp-tooltip-fix";
       selectorText.textContent = `Selector: ${group.selector}`;
       tooltip.appendChild(selectorText);
     }
 
-    const rect = badge.getBoundingClientRect();
-    const width = 260;
-    const docLeft = window.scrollX + rect.left;
-    const docTop = window.scrollY + rect.top;
-    const minLeft = window.scrollX + 8;
-    const maxLeft = window.scrollX + window.innerWidth - width - 12;
-    const left = Math.min(maxLeft, Math.max(minLeft, docLeft - 110));
-    const top = Math.min(window.scrollY + window.innerHeight - 120, docTop + rect.height + 8);
-    tooltip.style.left = `${left}px`;
-    tooltip.style.top = `${top}px`;
-
     overlayRoot.appendChild(tooltip);
+    positionTooltipWithinViewport(tooltip, badge.getBoundingClientRect());
     activeTooltip = tooltip;
 
     setTimeout(() => {
@@ -550,6 +719,32 @@
     activeTooltip = null;
   }
 
+  function positionTooltipWithinViewport(tooltip, badgeRect) {
+    if (!tooltip || !badgeRect) {
+      return;
+    }
+
+    const margin = 8;
+    const width = Math.max(180, Number(tooltip.offsetWidth) || 220);
+    const height = Math.max(72, Number(tooltip.offsetHeight) || 120);
+
+    const maxLeft = Math.max(margin, window.innerWidth - width - margin);
+    let left = badgeRect.left - Math.round(width * 0.35);
+    left = Math.min(maxLeft, Math.max(margin, left));
+
+    let top = badgeRect.top + badgeRect.height + margin;
+    const maxTop = Math.max(margin, window.innerHeight - height - margin);
+
+    if (top > maxTop) {
+      top = badgeRect.top - height - margin;
+    }
+
+    top = Math.min(maxTop, Math.max(margin, top));
+
+    tooltip.style.left = `${left}px`;
+    tooltip.style.top = `${top}px`;
+  }
+
   function normalizeSeverity(input) {
     const value = String(input || "").toLowerCase();
     if (value === "critical" || value === "major" || value === "minor") {
@@ -559,17 +754,6 @@
   }
 
   function badgeLabel(index) {
-    const labels = [
-      "\u2460", "\u2461", "\u2462", "\u2463", "\u2464",
-      "\u2465", "\u2466", "\u2467", "\u2468", "\u2469",
-      "\u246A", "\u246B", "\u246C", "\u246D", "\u246E",
-      "\u246F", "\u2470", "\u2471", "\u2472", "\u2473"
-    ];
-
-    if (index >= 1 && index <= labels.length) {
-      return labels[index - 1];
-    }
-
     return String(index);
   }
 
@@ -625,110 +809,131 @@
 
   function defaultOverlayCss() {
     return [
-      ".pp-annotation-box {",
+      "#pp-root-layer {",
+      "  position: absolute;",
+      "  top: 0;",
+      "  left: 0;",
+      "  width: 100%;",
+      "  height: 100%;",
+      "  pointer-events: none;",
+      "  z-index: 999997;",
+      "}",
+      ".pp-annotation-badge {",
+      "  position: absolute;",
+      "  width: 30px;",
+      "  height: 30px;",
+      "  border-radius: 50%;",
+      "  font-size: 13px;",
+      "  font-weight: 700;",
+      "  font-family: 'Inter', -apple-system, sans-serif;",
+      "  display: flex;",
+      "  align-items: center;",
+      "  justify-content: center;",
+      "  cursor: pointer;",
+      "  z-index: 999999;",
+      "  color: #ffffff;",
+      "  letter-spacing: -0.3px;",
+      "  transition: transform 0.15s ease;",
+      "  pointer-events: auto;",
+      "}",
+      ".pp-annotation-badge:hover {",
+      "  transform: scale(1.2);",
+      "}",
+      ".pp-critical {",
+      "  background: #ef4444;",
+      "}",
+      ".pp-major {",
+      "  background: #f97316;",
+      "}",
+      ".pp-minor {",
+      "  background: #3b82f6;",
+      "}",
+      ".pp-highlight-outline {",
       "  position: absolute;",
       "  pointer-events: none;",
       "  z-index: 999998;",
-      "  border: 2px dashed;",
-      "  border-radius: 6px;",
-      "  background: rgba(255,255,255,0.02);",
+      "  outline: 2.5px solid rgba(59, 130, 246, 0.7) !important;",
+      "  outline-offset: 2px !important;",
       "}",
-      "#pp-results-drawer, #pp-results-drawer *, #pp-side-toggle, .pp-tooltip, .pp-tooltip * {",
-      "  font-family: 'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif !important;",
-      "  font-style: normal !important;",
-      "  letter-spacing: normal !important;",
+      ".pp-highlight-outline.pp-critical-outline {",
+      "  outline-color: rgba(239, 68, 68, 0.7) !important;",
       "}",
-      "#pp-results-drawer code, #pp-results-drawer .pp-fix, .pp-tooltip code, .pp-tooltip .pp-fix {",
-      "  font-family: Consolas, 'Courier New', monospace !important;",
+      ".pp-highlight-outline.pp-major-outline {",
+      "  outline-color: rgba(249, 115, 22, 0.7) !important;",
       "}",
-      ".pp-annotation-box.pp-critical { background: rgba(239,68,68,0.08); border-color: #ef4444; }",
-      ".pp-annotation-box.pp-major { background: rgba(249,115,22,0.08); border-color: #f97316; }",
-      ".pp-annotation-box.pp-minor { background: rgba(234,179,8,0.08); border-color: #eab308; }",
-      ".pp-annotation-badge {",
-      "  position: absolute;",
-      "  width: 32px; height: 32px;",
-      "  border-radius: 50%;",
-      "  font-size: 16px; font-weight: 800; line-height: 1;",
-      "  display: flex; align-items: center; justify-content: center;",
-      "  cursor: pointer;",
-      "  z-index: 999999;",
-      "  border: 3px solid;",
-      "  color: white;",
-      "  box-shadow: 0 2px 10px rgba(0,0,0,0.45);",
-      "  text-shadow: 0 1px 2px rgba(0,0,0,0.85);",
+      ".pp-highlight-outline.pp-highlight-active {",
+      "  outline: 3px solid rgba(239, 68, 68, 0.95) !important;",
+      "  outline-offset: 2px !important;",
+      "  background: rgba(239, 68, 68, 0.12);",
+      "  animation: pp-click-highlight-pulse 0.9s ease-out 1;",
       "}",
-      ".pp-critical { background: #ef4444; border-color: #b91c1c; }",
-      ".pp-major { background: #f97316; border-color: #c2410c; }",
-      ".pp-minor { background: #eab308; border-color: #a16207; }",
+      "@keyframes pp-click-highlight-pulse {",
+      "  0% { opacity: 1; transform: scale(1); }",
+      "  100% { opacity: 0; transform: scale(1.02); }",
+      "}",
       ".pp-tooltip {",
-      "  position: absolute;",
-      "  background: #1e1e2e;",
-      "  color: #cdd6f4;",
-      "  padding: 10px 14px;",
-      "  border-radius: 8px;",
-      "  font-size: 12px;",
-      "  max-width: 240px;",
-      "  z-index: 9999999;",
-      "  box-shadow: 0 4px 20px rgba(0,0,0,0.4);",
-      "}",
-      ".pp-floating-panel {",
       "  position: fixed;",
-      "  right: 14px;",
-      "  bottom: 14px;",
-      "  background: #1f2937;",
-      "  color: #f8fafc;",
-      "  border: 1px solid #334155;",
-      "  padding: 10px 12px;",
-      "  border-radius: 10px;",
-      "  box-shadow: 0 8px 24px rgba(0,0,0,0.35);",
+      "  background: #0f0f0f;",
+      "  color: #e5e5e5;",
+      "  padding: 10px 13px;",
+      "  border-radius: 6px;",
+      "  font-size: 11.5px;",
+      "  font-family: 'Inter', -apple-system, sans-serif;",
+      "  max-width: 220px;",
+      "  max-height: calc(100vh - 16px);",
+      "  overflow: auto;",
       "  z-index: 9999999;",
-      "  width: 230px;",
+      "  line-height: 1.5;",
+      "  border: 1px solid #2a2a2a;",
       "}",
-      ".pp-floating-panel p { margin: 4px 0 8px; font-size: 12px; }",
-      ".pp-panel-actions { display: flex; gap: 8px; }",
-      ".pp-action-btn {",
-      "  appearance: none;",
-      "  cursor: pointer;",
-      "  border: 1px solid #4b607d;",
-      "  background: linear-gradient(180deg, #334155 0%, #263448 100%);",
-      "  color: #f8fafc;",
-      "  border-radius: 8px;",
-      "  padding: 6px 10px;",
-      "  font-size: 12px;",
+      ".pp-tooltip {",
+      "  scrollbar-width: thin;",
+      "  scrollbar-color: #4a4a4a #1a1a1a;",
+      "}",
+      ".pp-tooltip::-webkit-scrollbar {",
+      "  width: 8px;",
+      "}",
+      ".pp-tooltip::-webkit-scrollbar-track {",
+      "  background: #1a1a1a;",
+      "  border-radius: 999px;",
+      "}",
+      ".pp-tooltip::-webkit-scrollbar-thumb {",
+      "  background: #4a4a4a;",
+      "  border-radius: 999px;",
+      "  border: 2px solid #0f0f0f;",
+      "}",
+      ".pp-tooltip::-webkit-scrollbar-thumb:hover {",
+      "  background: #636363;",
+      "}",
+      ".pp-tooltip-property {",
       "  font-weight: 600;",
-      "  line-height: 1.2;",
-      "  letter-spacing: 0.15px;",
-      "  transition: transform 140ms ease, background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;",
+      "  color: #ffffff;",
+      "  margin-bottom: 4px;",
       "}",
-      ".pp-action-btn:hover:not(:disabled) {",
-      "  transform: translateY(-1px);",
-      "  background: linear-gradient(180deg, #3f526d 0%, #304258 100%);",
-      "  border-color: #7388a6;",
-      "  box-shadow: 0 6px 16px rgba(15,23,42,0.35);",
+      ".pp-tooltip-diff {",
+      "  display: flex;",
+      "  flex-direction: column;",
+      "  gap: 2px;",
+      "  margin-bottom: 6px;",
       "}",
-      ".pp-action-btn:disabled {",
-      "  cursor: not-allowed;",
-      "  opacity: 0.48;",
-      "  filter: saturate(0.65);",
-      "  transform: none;",
-      "  box-shadow: none;",
+      ".pp-tooltip-figma {",
+      "  color: #22c55e;",
+      "  font-size: 11px;",
       "}",
-      ".pp-action-highlight {",
-      "  border-color: #4f7fff;",
-      "  background: linear-gradient(180deg, #335dcc 0%, #2a4ca8 100%);",
-      "  color: #f8fbff;",
+      ".pp-tooltip-dom {",
+      "  color: #ef4444;",
+      "  font-size: 11px;",
       "}",
-      ".pp-action-highlight:hover:not(:disabled) {",
-      "  border-color: #7ca4ff;",
-      "  background: linear-gradient(180deg, #3c69df 0%, #3157be 100%);",
-      "}",
-      ".pp-action-copy {",
-      "  border-color: #5f728f;",
-      "  background: linear-gradient(180deg, #334155 0%, #2a3649 100%);",
-      "}",
-      ".pp-action-copy:hover:not(:disabled) {",
-      "  border-color: #8aa0bf;",
-      "  background: linear-gradient(180deg, #3b4d66 0%, #314157 100%);",
+      ".pp-tooltip-fix {",
+      "  font-family: 'JetBrains Mono', 'Fira Code', monospace;",
+      "  font-size: 10.5px;",
+      "  background: #1a1a1a;",
+      "  color: #a3e635;",
+      "  padding: 4px 7px;",
+      "  border-radius: 4px;",
+      "  margin-top: 5px;",
+      "  border: none;",
+      "  display: block;",
       "}",
       ".pp-side-toggle {",
       "  position: fixed;",
@@ -738,16 +943,14 @@
       "  width: 28px;",
       "  height: 56px;",
       "  border-radius: 8px;",
-      "  border: 1px solid #475569;",
-      "  background: linear-gradient(180deg, #1f2937 0%, #172131 100%);",
-      "  color: #f8fafc;",
+      "  border: 1px solid #2a2a2a;",
+      "  background: #0f0f0f;",
+      "  color: #e5e5e5;",
       "  cursor: pointer;",
-      "  box-shadow: 0 8px 18px rgba(2,6,23,0.38);",
-      "  transition: transform 180ms ease, background-color 180ms ease, border-color 180ms ease;",
+      "  transition: border-color 0.15s ease;",
       "}",
       ".pp-side-toggle:hover {",
-      "  transform: translateX(-2px);",
-      "  border-color: #64748b;",
+      "  border-color: #4a4a4a;",
       "}",
       ".pp-results-drawer {",
       "  position: fixed;",
@@ -758,37 +961,145 @@
       "  display: flex;",
       "  flex-direction: column;",
       "  gap: 10px;",
-      "  background: linear-gradient(180deg, #0f172a 0%, #0b1323 100%);",
-      "  color: #e2e8f0;",
-      "  border: 1px solid #334155;",
-      "  border-radius: 12px;",
+      "  background: #0f0f0f;",
+      "  color: #e5e5e5;",
+      "  border: 1px solid #1f1f1f;",
+      "  border-radius: 8px;",
       "  padding: 12px;",
-      "  box-shadow: 0 14px 34px rgba(0,0,0,0.42);",
       "  z-index: 9999999;",
       "  transform: translateX(0);",
-      "  opacity: 1;",
-      "  visibility: visible;",
-      "  pointer-events: auto;",
-      "  transition: transform 240ms cubic-bezier(0.2,0.9,0.2,1), opacity 200ms ease, visibility 200ms ease;",
-      "  backdrop-filter: blur(6px);",
+      "  transition: transform 0.2s ease;",
       "}",
-      ".pp-results-drawer.pp-closed { transform: translateX(calc(100% + 28px)); opacity: 0; visibility: hidden; pointer-events: none; }",
-      ".pp-drawer-list { overflow: auto; display: grid; gap: 8px; padding-right: 6px; scrollbar-width: thin; scrollbar-color: rgba(148,163,184,0.65) rgba(30,41,59,0.35); scroll-behavior: smooth; }",
-      ".pp-drawer-list::-webkit-scrollbar { width: 10px; }",
-      ".pp-drawer-list::-webkit-scrollbar-track { background: rgba(30,41,59,0.35); border-radius: 999px; }",
-      ".pp-drawer-list::-webkit-scrollbar-thumb { background: linear-gradient(180deg, rgba(148,163,184,0.85), rgba(100,116,139,0.85)); border-radius: 999px; border: 2px solid rgba(15,23,42,0.9); }",
-      ".pp-drawer-list::-webkit-scrollbar-thumb:hover { background: linear-gradient(180deg, rgba(186,197,212,0.95), rgba(120,138,164,0.95)); }",
-      ".pp-drawer-issue { border: 1px solid #334155; border-radius: 10px; padding: 9px; background: rgba(148,163,184,0.08); transition: border-color 140ms ease, background-color 140ms ease, transform 140ms ease; }",
-      ".pp-drawer-issue:hover { transform: translateY(-1px); background: rgba(148,163,184,0.13); }",
-      ".pp-drawer-issue.pp-critical { border-color: #ef4444; }",
-      ".pp-drawer-issue.pp-major { border-color: #f97316; }",
-      ".pp-drawer-issue.pp-minor { border-color: #eab308; }",
-      ".pp-issue-actions { margin-top: 8px; display: flex; gap: 6px; }",
-      ".pp-issue-actions .pp-action-btn { min-width: 84px; }",
-      ".pp-summary { margin: 4px 0 6px; font-size: 12px; line-height: 1.4; color: #cbd5e1; }",
-      "@media (max-width: 980px) { .pp-results-drawer { width: min(340px, 78vw); max-height: 72vh; right: 42px; } .pp-side-toggle { right: 8px; } }",
-      ".pp-tooltip p { margin: 6px 0; }",
-      ".pp-tooltip code { display: block; color: #89b4fa; word-break: break-word; }"
+      ".pp-results-drawer.pp-closed {",
+      "  transform: translateX(calc(100% + 28px));",
+      "}",
+      ".pp-drawer-header {",
+      "  display: grid;",
+      "  gap: 6px;",
+      "}",
+      ".pp-title {",
+      "  color: #ffffff;",
+      "  font-family: 'Inter', -apple-system, sans-serif;",
+      "}",
+      ".pp-drawer-list {",
+      "  overflow: auto;",
+      "  display: grid;",
+      "  gap: 8px;",
+      "  flex: 1 1 auto;",
+      "  min-height: 0;",
+      "  padding-right: 4px;",
+      "  scrollbar-width: thin;",
+      "  scrollbar-color: #4a4a4a #1a1a1a;",
+      "}",
+      ".pp-drawer-list::-webkit-scrollbar {",
+      "  width: 10px;",
+      "}",
+      ".pp-drawer-list::-webkit-scrollbar-track {",
+      "  background: #1a1a1a;",
+      "  border-radius: 999px;",
+      "}",
+      ".pp-drawer-list::-webkit-scrollbar-thumb {",
+      "  background: #4a4a4a;",
+      "  border-radius: 999px;",
+      "  border: 2px solid #0f0f0f;",
+      "}",
+      ".pp-drawer-list::-webkit-scrollbar-thumb:hover {",
+      "  background: #636363;",
+      "}",
+      ".pp-empty {",
+      "  margin: 0;",
+      "  color: #a3a3a3;",
+      "}",
+      ".pp-drawer-issue {",
+      "  border: 1px solid #2a2a2a;",
+      "  border-radius: 8px;",
+      "  padding: 9px;",
+      "  background: #151515;",
+      "}",
+      ".pp-drawer-issue.pp-critical {",
+      "  border-color: #ef4444;",
+      "}",
+      ".pp-drawer-issue.pp-major {",
+      "  border-color: #f97316;",
+      "}",
+      ".pp-drawer-issue.pp-minor {",
+      "  border-color: #3b82f6;",
+      "}",
+      ".pp-property {",
+      "  color: #ffffff;",
+      "  font-family: 'Inter', -apple-system, sans-serif;",
+      "}",
+      ".pp-values {",
+      "  margin: 6px 0 4px;",
+      "  color: #a3a3a3;",
+      "  font-size: 11px;",
+      "}",
+      ".pp-reason {",
+      "  margin: 0;",
+      "  color: #cfcfcf;",
+      "  font-size: 11px;",
+      "}",
+      ".pp-fix {",
+      "  display: block;",
+      "  margin-top: 6px;",
+      "  background: #1a1a1a;",
+      "  color: #a3e635;",
+      "  padding: 4px 7px;",
+      "  border-radius: 4px;",
+      "  border: none;",
+      "  font-family: 'JetBrains Mono', 'Fira Code', monospace;",
+      "  font-size: 10.5px;",
+      "  word-break: break-word;",
+      "}",
+      ".pp-panel-actions {",
+      "  display: flex;",
+      "  gap: 8px;",
+      "}",
+      ".pp-issue-actions {",
+      "  margin-top: 8px;",
+      "  display: flex;",
+      "  gap: 8px;",
+      "}",
+      ".pp-action-btn {",
+      "  background: transparent;",
+      "  border: 1px solid #2a2a2a;",
+      "  color: #a3a3a3;",
+      "  padding: 4px 10px;",
+      "  border-radius: 4px;",
+      "  font-size: 11px;",
+      "  cursor: pointer;",
+      "  transition: border-color 0.15s;",
+      "}",
+      ".pp-action-btn:hover:not(:disabled) {",
+      "  border-color: #4a4a4a;",
+      "  color: #e5e5e5;",
+      "}",
+      ".pp-action-btn:disabled {",
+      "  opacity: 0.5;",
+      "  cursor: not-allowed;",
+      "}",
+      ".pp-no-selector-hint {",
+      "  margin-top: 5px;",
+      "  color: #f97316;",
+      "  font-size: 10.5px;",
+      "}",
+      "@media (max-width: 980px) {",
+      "  .pp-results-drawer {",
+      "    width: min(360px, 82vw);",
+      "    max-height: 74vh;",
+      "    right: 20px;",
+      "  }",
+      "}",
+      ".pp-panel-count {",
+      "  font-weight: 700;",
+      "  font-size: 13px;",
+      "  color: #ffffff;",
+      "}",
+      ".pp-panel-summary {",
+      "  margin: 0;",
+      "  color: #a3a3a3;",
+      "}",
+      "}"
     ].join("\n");
   }
 })();

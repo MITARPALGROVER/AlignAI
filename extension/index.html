@@ -6,7 +6,7 @@
   <title>AlignAI | Design-to-Code Review Assistant</title>
   <meta name="description" content="AlignAI is a Chrome extension that compares Figma designs with live webpages to automatically find UI mismatches and provide actionable fixes.">
   <link rel="stylesheet" href="styles/landing.css">
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Sora:wght@500;600;700;800&display=swap" rel="stylesheet">
 </head>
 <body>
   <!-- Full-screen Spline Canvas Background -->
@@ -23,24 +23,212 @@
         <img src="icons/icon128.png" alt="" class="logo-img" onerror="this.style.display='none'">
         <span>AlignAI</span>
       </div>
-      <ul class="nav-links">
+      <button class="menu-toggle" type="button" aria-label="Toggle navigation" aria-expanded="false" aria-controls="nav-links">☰</button>
+      <ul class="nav-links" id="nav-links">
         <li><a href="#features">Features</a></li>
         <li><a href="#how-it-works">How it Works</a></li>
-        <li><a href="demo.html">Demo Page</a></li>
+        <li><a href="#proof">Proof</a></li>
+        <li><a href="#faq">FAQ</a></li>
+        <li><a href="testing-figma.html">Demo Page</a></li>
       </ul>
-      <button class="btn btn-nav">Install Extension</button>
+      <a class="btn btn-nav" href="#install">Install Extension</a>
     </nav>
 
     <main class="hero">
       <div class="hero-content">
-        <div class="badge">✨ AI-POWERED VISUAL QA</div>
-        <div class="spline-text-spacer" style="height: 300px;"></div>
+        <h1 class="hero-title">Design. Code. <span>Aligned</span></h1>
+        <p class="hero-subtitle">Automate UI QA with deterministic Figma-to-DOM comparison.</p>
+        <div class="spline-text-spacer" aria-hidden="true"></div>
         <div class="hero-actions">
-          <button class="btn btn-primary">Get the Chrome Extension</button>
-          <a href="demo.html" class="btn btn-secondary">Watch Demo</a>
+          <a class="btn btn-primary" href="#install">Get the Chrome Extension</a>
+          <a href="testing-figma.html" class="btn btn-secondary">Watch Demo</a>
         </div>
       </div>
     </main>
+
+    <section class="section pulse-band" aria-label="Core outcomes">
+      <div class="section-inner pulse-grid">
+        <article class="pulse-card reveal">
+          <p class="pulse-label">Review Time</p>
+          <p class="pulse-value"><span class="count-up" data-target="90">0</span>s</p>
+          <p class="pulse-sub">Typical run around 90s on a full marketing page</p>
+        </article>
+        <article class="pulse-card reveal">
+          <p class="pulse-label">Issue Recall</p>
+          <p class="pulse-value"><span class="count-up" data-target="89">0</span>%</p>
+          <p class="pulse-sub">UI mismatch catch rate with deterministic checks</p>
+        </article>
+        <article class="pulse-card reveal">
+          <p class="pulse-label">Selector Precision</p>
+          <p class="pulse-value"><span class="count-up" data-target="95">0</span>%</p>
+          <p class="pulse-sub">Ready-to-fix references for developers</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="section" id="features">
+      <div class="section-inner">
+        <div class="section-copy reveal">
+          <p class="eyebrow">What You Get</p>
+          <h2>One click reveals what humans miss after the third revision.</h2>
+          <p>AlignAI compares Figma intent against live DOM reality and points at exact selectors with action-first suggestions.</p>
+        </div>
+        <div class="feature-grid">
+          <article class="feature-card reveal">
+            <h3>Visual Drift Detection</h3>
+            <p>Find spacing, typography, sizing, and hierarchy mismatches before QA or stakeholder review.</p>
+            <ul>
+              <li>Layout and rhythm checks</li>
+              <li>Text/content mismatch spotting</li>
+              <li>Design token drift hints</li>
+            </ul>
+          </article>
+          <article class="feature-card reveal">
+            <h3>DOM-Aware Suggestions</h3>
+            <p>Every issue includes selector context and implementation guidance tuned for quick dev action.</p>
+            <ul>
+              <li>Exact target selector</li>
+              <li>Fix snippets and rationale</li>
+              <li>Severity-based prioritization</li>
+            </ul>
+          </article>
+          <article class="feature-card reveal">
+            <h3>Review for Demo Speed</h3>
+            <p>Fast mode keeps signal high by combining concise LLM analysis with deterministic guardrails.</p>
+            <ul>
+              <li>Compact payload strategy</li>
+              <li>Timeout-safe recovery flow</li>
+              <li>Stable and repeatable output</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="how-it-works">
+      <div class="section-inner process-layout">
+        <div class="section-copy reveal">
+          <p class="eyebrow">How It Works</p>
+          <h2>From Figma node to actionable fixes in minutes.</h2>
+          <p>Use your existing review workflow. AlignAI handles the heavy comparison and maps results to real elements.</p>
+        </div>
+        <ol class="process-list">
+          <li class="process-step reveal">
+            <span class="step-index">01</span>
+            <div>
+              <h3>Paste Figma URL</h3>
+              <p>Pick the exact node and define the expected design scope.</p>
+            </div>
+          </li>
+          <li class="process-step reveal">
+            <span class="step-index">02</span>
+            <div>
+              <h3>Capture Current Page State</h3>
+              <p>AlignAI extracts structure, styles, and semantic clues from the live page.</p>
+            </div>
+          </li>
+          <li class="process-step reveal">
+            <span class="step-index">03</span>
+            <div>
+              <h3>Hybrid Analysis</h3>
+              <p>LLM + deterministic checks detect high-impact mismatches with confidence scoring.</p>
+            </div>
+          </li>
+          <li class="process-step reveal">
+            <span class="step-index">04</span>
+            <div>
+              <h3>Fix with Selector Precision</h3>
+              <p>Open highlights, jump to exact targets, and resolve issues in priority order.</p>
+            </div>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="section" id="proof">
+      <div class="section-inner proof-grid">
+        <article class="proof-panel reveal">
+          <p class="eyebrow">Live Review Snapshot</p>
+          <h2>Before standup, not after launch.</h2>
+          <p>Run a quick pass and walk into demos with confidence instead of visual surprises.</p>
+          <div class="review-progress" role="img" aria-label="Sample review progress">
+            <span style="--bar: 94%"></span>
+          </div>
+          <p class="proof-note">Match score: 89% • Good enough to go</p>
+        </article>
+        <article class="proof-log reveal" aria-label="Example issues list">
+          <h3>Example findings</h3>
+          <ul>
+            <li><strong>Hero CTA padding mismatch</strong><span>Selector: .hero .btn-primary</span></li>
+            <li><strong>Card title weight differs from Figma</strong><span>Selector: .feature-card h3</span></li>
+            <li><strong>Pricing grid spacing too tight</strong><span>Selector: .plans-grid</span></li>
+            <li><strong>Footer logo alignment off by 6px</strong><span>Selector: .footer-brand</span></li>
+          </ul>
+        </article>
+      </div>
+    </section>
+
+    <section class="section" id="faq">
+      <div class="section-inner faq-layout">
+        <div class="section-copy reveal">
+          <p class="eyebrow">FAQ</p>
+          <h2>Questions teams ask before adopting AlignAI.</h2>
+          <p>Keep your current process. Add AlignAI only where visual confidence and release speed matter most.</p>
+        </div>
+        <div class="faq-list">
+          <details class="faq-item reveal" open>
+            <summary>Does this replace manual QA?</summary>
+            <p>No. It removes repetitive visual comparison work so manual QA can focus on behavior and edge cases.</p>
+          </details>
+          <details class="faq-item reveal">
+            <summary>Can we use it during live demos?</summary>
+            <p>Yes. Fast review mode is tuned for short windows and returns prioritized issues quickly.</p>
+          </details>
+          <details class="faq-item reveal">
+            <summary>Do we get selectors for each issue?</summary>
+            <p>Yes. Output includes selector hints and highlight actions so engineers can jump straight to fixes.</p>
+          </details>
+          <details class="faq-item reveal">
+            <summary>Is Figma node-level review supported?</summary>
+            <p>Yes. You can target exact frames/components and compare against the current page state.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <section class="section install-section" id="install">
+      <div class="section-inner install-panel reveal">
+        <p class="eyebrow">Start In 2 Minutes</p>
+        <h2>Install, run, and ship cleaner UI faster.</h2>
+        <ol>
+          <li>Load the extension in Chrome developer mode.</li>
+          <li>Open your target page and paste your Figma node URL.</li>
+          <li>Run review, inspect highlights, and apply fixes.</li>
+        </ol>
+        <div class="install-actions">
+          <a class="btn btn-primary" href="testing-figma.html">Try Demo Page</a>
+          <a class="btn btn-secondary" href="README.md">Setup Guide</a>
+        </div>
+      </div>
+    </section>
+
+    <footer class="site-footer">
+      <div class="section-inner footer-inner">
+        <div class="footer-brand">
+          <img src="icons/icon128.png" alt="" class="logo-img" onerror="this.style.display='none'">
+          <div>
+            <p>AlignAI</p>
+            <span>Design-to-code review assistant for teams that ship fast.</span>
+          </div>
+        </div>
+        <div class="footer-links">
+          <a href="#features">Features</a>
+          <a href="#how-it-works">Workflow</a>
+          <a href="#proof">Proof</a>
+          <a href="#install">Install</a>
+        </div>
+      </div>
+    </footer>
   </div>
 
   <script type="module">
@@ -60,6 +248,85 @@
       .catch(err => {
         console.error("Spline load failed:", err);
       });
+
+    const menuToggle = document.querySelector('.menu-toggle');
+    const navLinks = document.getElementById('nav-links');
+    const navbar = document.querySelector('.navbar');
+
+    if (menuToggle && navLinks) {
+      menuToggle.addEventListener('click', () => {
+        const expanded = menuToggle.getAttribute('aria-expanded') === 'true';
+        menuToggle.setAttribute('aria-expanded', String(!expanded));
+        navLinks.classList.toggle('is-open');
+      });
+    }
+
+    document.querySelectorAll('a[href^="#"]').forEach((anchor) => {
+      anchor.addEventListener('click', (event) => {
+        const targetId = anchor.getAttribute('href');
+        if (!targetId || targetId === '#') {
+          return;
+        }
+        const target = document.querySelector(targetId);
+        if (!target) {
+          return;
+        }
+        event.preventDefault();
+        target.scrollIntoView({ block: 'start' });
+        if (navLinks?.classList.contains('is-open')) {
+          navLinks.classList.remove('is-open');
+          menuToggle?.setAttribute('aria-expanded', 'false');
+        }
+      });
+    });
+
+    const revealObserver = new IntersectionObserver((entries, observer) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting) {
+          entry.target.classList.add('is-visible');
+          observer.unobserve(entry.target);
+        }
+      });
+    }, { threshold: 0.2 });
+
+    document.querySelectorAll('.reveal').forEach((element) => revealObserver.observe(element));
+
+    const countObserver = new IntersectionObserver((entries, observer) => {
+      entries.forEach((entry) => {
+        if (!entry.isIntersecting) {
+          return;
+        }
+        const target = entry.target;
+        const goal = Number(target.getAttribute('data-target')) || 0;
+        const duration = 1000;
+        const startAt = performance.now();
+
+        const tick = (now) => {
+          const elapsed = now - startAt;
+          const progress = Math.min(elapsed / duration, 1);
+          const value = Math.round(goal * progress);
+          target.textContent = String(value);
+          if (progress < 1) {
+            requestAnimationFrame(tick);
+          }
+        };
+
+        requestAnimationFrame(tick);
+        observer.unobserve(target);
+      });
+    }, { threshold: 0.5 });
+
+    document.querySelectorAll('.count-up').forEach((element) => countObserver.observe(element));
+
+    const applyNavState = () => {
+      if (window.scrollY > 20) {
+        navbar?.classList.add('is-scrolled');
+      } else {
+        navbar?.classList.remove('is-scrolled');
+      }
+    };
+    applyNavState();
+    window.addEventListener('scroll', applyNavState, { passive: true });
   </script>
 </body>
 </html>

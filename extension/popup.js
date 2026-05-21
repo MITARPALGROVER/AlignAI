@@ -8,8 +8,19 @@ const STORAGE_KEYS = {
 };
 
 const OPENROUTER_MODEL = "nvidia/nemotron-3-super-120b-a12b:free";
-const REVIEW_CACHE_VERSION = "v4";
-const MAX_REPEATED_PATTERN_ISSUES = 4;
+const REVIEW_CACHE_VERSION = "v5";
+const MAX_REPEATED_PATTERN_ISSUES = 6;
+const REVIEW_SPEED_PROFILE = {
+  primaryMaxTokens: 1400,
+  primaryMaxIssues: 14,
+  recoveryIssueThreshold: 8,
+  recoveryMaxSections: 3,
+  recoverySectionMaxTokens: 850,
+  recoverySectionTimeoutMs: 12000,
+  recoveryMaxMergedIssues: 36,
+  sectionPageElements: 28,
+  sectionFigmaNodes: 36
+};
 
 const SEVERITY_ORDER = {
   critical: 0,
@@ -278,20 +289,29 @@ async function runReview() {
 
     setReviewProgress(94, "Normalizing issues...");
     setReviewProgress(93, "Cross-checking obvious visual differences...");
-    const heuristicIssues = detectObviousVisualMismatches({
+    const heuristicReview = detectObviousVisualMismatches({
       figmaSpec,
       pageSpec: pageResponse.pageSpec,
-      maxIssues: 34
+      maxIssues: 56
     });
+    const heuristicIssues = Array.isArray(heuristicReview && heuristicReview.issues)
+      ? heuristicReview.issues
+      : [];
 
-    const mergedIssues = mergeIssueLists(llmResult.issues, heuristicIssues, 60);
+    const mergedIssues = mergeIssueLists(llmResult.issues, heuristicIssues, 110);
     const issues = normalizeAndEnrichIssues(mergedIssues, pageResponse.pageSpec);
 
     issues.sort(compareIssuesForDisplay);
 
+    const stableMatchScore = computeStableMatchScore({
+      llmScore: llmResult && llmResult.matchScore,
+      issues,
+      diagnostics: heuristicReview && heuristicReview.diagnostics ? heuristicReview.diagnostics : null
+    });
+
     const result = {
-      matchScore: Number.isFinite(llmResult.matchScore) ? llmResult.matchScore : null,
-      summary: buildReadinessSummary(llmResult.summary || "Full-page review complete.", llmResult.matchScore),
+      matchScore: stableMatchScore,
+      summary: buildReadinessSummary(llmResult.summary || "Full-page review complete.", stableMatchScore),
       issues
     };
 
@@ -383,6 +403,78 @@ function buildReadinessSummary(summary, matchScore) {
   return baseSummary;
 }
 
+function computeStableMatchScore({ llmScore, issues, diagnostics }) {
+  const normalizedIssues = Array.isArray(issues) ? issues : [];
+
+  let weightedPenalty = 0;
+  for (const issue of normalizedIssues) {
+    const severity = normalizeSeverity(issue && issue.severity);
+    if (severity === "critical") {
+      weightedPenalty += 13;
+      continue;
+    }
+
+    if (severity === "major") {
+      weightedPenalty += 6;
+      continue;
+    }
+
+    weightedPenalty += 2.5;
+  }
+
+  const issuePenaltyCap = 88;
+  const issueScore = Math.max(0, 100 - Math.min(issuePenaltyCap, weightedPenalty));
+
+  const safeDiagnostics = diagnostics && typeof diagnostics === "object" ? diagnostics : {};
+  const totalTextNodes = Math.max(0, Number(safeDiagnostics.totalTextNodes) || 0);
+  const matchedTextNodes = Math.max(0, Number(safeDiagnostics.matchedTextNodes) || 0);
+  const missingTextNodes = Math.max(0, Number(safeDiagnostics.missingTextNodes) || 0);
+  const totalContainerNodes = Math.max(0, Number(safeDiagnostics.totalContainerNodes) || 0);
+  const matchedContainerNodes = Math.max(0, Number(safeDiagnostics.matchedContainerNodes) || 0);
+  const missingContainerNodes = Math.max(0, Number(safeDiagnostics.missingContainerNodes) || 0);
+
+  const textCoverage = totalTextNodes > 0
+    ? Math.max(0, Math.min(1, matchedTextNodes / totalTextNodes))
+    : 1;
+  const containerCoverage = totalContainerNodes > 0
+    ? Math.max(0, Math.min(1, matchedContainerNodes / totalContainerNodes))
+    : 1;
+  const overallCoverage = (textCoverage * 0.65) + (containerCoverage * 0.35);
+  const coverageScore = Math.round(overallCoverage * 100);
+
+  const missingPenalty = Math.min(38, (missingTextNodes * 1.6) + (missingContainerNodes * 2.4));
+  let deterministicScore = Math.round((issueScore * 0.58) + (coverageScore * 0.42) - missingPenalty);
+  deterministicScore = Math.max(0, Math.min(100, deterministicScore));
+
+  const totalTrackedNodes = totalTextNodes + totalContainerNodes;
+  const totalMatchedNodes = matchedTextNodes + matchedContainerNodes;
+  if (totalTrackedNodes > 0 && totalMatchedNodes === 0) {
+    deterministicScore = Math.min(deterministicScore, 18);
+  } else if (overallCoverage < 0.25) {
+    deterministicScore = Math.min(deterministicScore, 32);
+  } else if (overallCoverage < 0.4) {
+    deterministicScore = Math.min(deterministicScore, 52);
+  }
+
+  const numericLlmScore = Number(llmScore);
+  if (!Number.isFinite(numericLlmScore)) {
+    return deterministicScore;
+  }
+
+  const boundedLlmScore = Math.max(0, Math.min(100, Math.round(numericLlmScore)));
+  const delta = Math.abs(boundedLlmScore - deterministicScore);
+
+  if (delta > 35) {
+    return Math.round((deterministicScore * 0.9) + (boundedLlmScore * 0.1));
+  }
+
+  if (delta > 20) {
+    return Math.round((deterministicScore * 0.8) + (boundedLlmScore * 0.2));
+  }
+
+  return Math.round((deterministicScore * 0.7) + (boundedLlmScore * 0.3));
+}
+
 function normalizeAndEnrichIssues(rawIssues, pageSpec) {
   const issues = Array.isArray(rawIssues) ? rawIssues : [];
   let lastSelector = "";
@@ -395,7 +487,11 @@ function normalizeAndEnrichIssues(rawIssues, pageSpec) {
     const reason = String(issue && issue.reason ? issue.reason : "").trim();
     const incomingFix = String(issue && issue.fix ? issue.fix : "").trim();
     const incomingSelectorRaw = String(issue && issue.selector ? issue.selector : "").trim();
-    const incomingSelector = isTooBroadSelector(incomingSelectorRaw) ? "" : incomingSelectorRaw;
+    const propertyKey = toCssPropertyName(property);
+    const allowsBroadSelector = isGlobalLayoutProperty(propertyKey);
+    const incomingSelector = incomingSelectorRaw
+      ? ((allowsBroadSelector || !isTooBroadSelector(incomingSelectorRaw)) ? incomingSelectorRaw : "")
+      : "";
 
     const selector = incomingSelector || inferSelectorForIssue(
       {
@@ -649,6 +745,7 @@ function inferSelectorForIssue(issue, pageSpec, lastSelector) {
     return "";
   }
 
+  const propertyKey = toCssPropertyName(issue && issue.property ? issue.property : "");
   const context = `${issue && issue.property ? issue.property : ""} ${issue && issue.reason ? issue.reason : ""} ${issue && issue.fix ? issue.fix : ""}`.toLowerCase();
 
   const pickFirst = (predicate) => {
@@ -713,10 +810,37 @@ function inferSelectorForIssue(issue, pageSpec, lastSelector) {
     }
   }
 
+  if (["font-size", "font-weight", "line-height", "letter-spacing", "color"].includes(propertyKey)) {
+    const textLike = pickFirst((candidate) =>
+      ["h1", "h2", "h3", "h4", "h5", "p", "span", "a", "button", "label", "td", "th"].includes(candidate.tag)
+      || candidate.role === "button"
+    );
+    if (textLike) {
+      return textLike;
+    }
+  }
+
+  if (isGlobalLayoutProperty(propertyKey) || /\b(viewport|frame|overall|page\s+width|layout\s+scale|horizontal\s+scaling)\b/.test(context)) {
+    const globalSelector = pickGlobalLayoutSelectorFromPage(pageSpec, lastSelector);
+    if (globalSelector) {
+      return globalSelector;
+    }
+  }
+
+  if (lastSelector && !isTooBroadSelector(lastSelector)) {
+    return lastSelector;
+  }
+
+  const genericCandidate = pickFirst((candidate) => Boolean(candidate.text));
+  if (genericCandidate) {
+    return genericCandidate;
+  }
+
   return "";
 }
 
-function collectPageCandidates(pageSpec) {
+function collectPageCandidates(pageSpec, options) {
+  const includeBroad = Boolean(options && options.includeBroad);
   const landmarks = Array.isArray(pageSpec && pageSpec.landmarks) ? pageSpec.landmarks : [];
   const elements = Array.isArray(pageSpec && pageSpec.elements) ? pageSpec.elements : [];
   const merged = [...landmarks, ...elements];
@@ -728,7 +852,7 @@ function collectPageCandidates(pageSpec) {
     }
 
     const selector = String(item.selector).trim();
-    if (!selector || deduped.has(selector) || isTooBroadSelector(selector)) {
+    if (!selector || deduped.has(selector) || (!includeBroad && isTooBroadSelector(selector))) {
       continue;
     }
 
@@ -742,6 +866,41 @@ function collectPageCandidates(pageSpec) {
   }
 
   return Array.from(deduped.values()).sort((a, b) => b.priority - a.priority);
+}
+
+function isGlobalLayoutProperty(propertyKey) {
+  const value = String(propertyKey || "").trim().toLowerCase();
+  return value === "viewport-width"
+    || value === "viewport-height"
+    || value === "x-position"
+    || value === "y-position";
+}
+
+function pickGlobalLayoutSelectorFromPage(pageSpec, lastSelector) {
+  if (lastSelector) {
+    return String(lastSelector);
+  }
+
+  const candidates = collectPageCandidates(pageSpec, { includeBroad: true });
+  if (!candidates.length) {
+    return "body";
+  }
+
+  const preferred = candidates.find((candidate) => {
+    const selector = String(candidate.selector || "").toLowerCase();
+    return selector.includes("#app")
+      || selector.includes(".app")
+      || selector.includes("dashboard")
+      || selector.includes("content")
+      || selector.includes("wrapper")
+      || candidate.tag === "main";
+  });
+
+  if (preferred && preferred.selector) {
+    return preferred.selector;
+  }
+
+  return String(candidates[0] && candidates[0].selector ? candidates[0].selector : "body");
 }
 
 function isTooBroadSelector(selector) {
@@ -937,10 +1096,21 @@ function createIssueCard(issue, index) {
       if (!tab || typeof tab.id !== "number") {
         throw new Error("No active tab found.");
       }
-      await tabMessage(tab.id, {
-        action: "highlight",
+
+      await ensureInjected(tab.id);
+
+      const response = await tabMessage(tab.id, {
+        action: "highlight-overlay",
         selector: issue.selector
       });
+
+      if (!response || response.ok !== true) {
+        throw new Error(
+          response && response.error
+            ? String(response.error)
+            : "Element could not be highlighted on this page."
+        );
+      }
     } catch (error) {
       showError(error.message || "Highlight failed.", error);
     }
@@ -1394,14 +1564,16 @@ function px(value) {
 async function reviewWholePageWithOpenRouter({ openrouterKey, figmaSpec, pageSpec, pageUrl }) {
   const compactFigma = compactFigmaSpec(figmaSpec);
   const compactPage = compactPageSpec(pageSpec);
+  const compactFigmaPayload = JSON.stringify(compactFigma);
+  const compactPagePayload = JSON.stringify(compactPage);
 
   const prompt = `You are a senior UI engineer doing a full-page design accuracy review.
 
 FIGMA DESIGN (ROOT + NODE SNAPSHOT):
-${JSON.stringify(compactFigma, null, 2)}
+${compactFigmaPayload}
 
 IMPLEMENTED PAGE SNAPSHOT (DOM + COMPUTED CSS):
-${JSON.stringify(compactPage, null, 2)}
+${compactPagePayload}
 
 Current URL: ${pageUrl}
 
@@ -1429,12 +1601,12 @@ Rules:
 - Focus on layout structure, typography, spacing, colors, borders, and sizing.
 - Sort issues by severity (critical, major, minor).
 - Cover mismatches across major sections (header/nav, hero/content, buttons/inputs, cards/containers).
-- Return at most 20 issues.
+- Return at most ${REVIEW_SPEED_PROFILE.primaryMaxIssues} issues with highest impact first.
 - Do NOT include any item where expected and implemented values match.
 - Do NOT include informational notes or confirmations; include only real defects.
 - Keep fixes short and directly applicable.`;
 
-  const buildBody = (modelName, userPrompt, maxTokens = 2200) => ({
+  const buildBody = (modelName, userPrompt, maxTokens = REVIEW_SPEED_PROFILE.primaryMaxTokens) => ({
     model: modelName,
     max_tokens: maxTokens,
     temperature: 0,
@@ -1473,7 +1645,7 @@ Rules:
 
   let rawText = "";
   try {
-    rawText = await fetchModelText(OPENROUTER_MODEL, prompt, 2200);
+    rawText = await fetchModelText(OPENROUTER_MODEL, prompt, REVIEW_SPEED_PROFILE.primaryMaxTokens);
   } catch (primaryError) {
     logError("primary-model-request-failed", primaryError, { model: OPENROUTER_MODEL });
     throw primaryError;
@@ -1515,14 +1687,14 @@ Rules:
 
   let issues = Array.isArray(parsed.issues) ? parsed.issues : [];
   const primaryIssueCount = issues.length;
-  if (issues.length < 12) {
+  if (issues.length < REVIEW_SPEED_PROFILE.recoveryIssueThreshold) {
     const recoveredIssues = await recoverSectionIssuesWithOpenRouter({
       compactFigma,
       compactPage,
       pageUrl,
       fetchModelText
     });
-    issues = mergeIssueLists(issues, recoveredIssues, 36);
+    issues = mergeIssueLists(issues, recoveredIssues, REVIEW_SPEED_PROFILE.recoveryMaxMergedIssues);
   }
 
   console.info("[AlignAI][popup][review-stats]", JSON.stringify({
@@ -1545,9 +1717,29 @@ async function recoverSectionIssuesWithOpenRouter({ compactFigma, compactPage, p
       textPattern: /(home|docs|pricing|contact|alignai)/i
     },
     {
+      name: "sidebar-navigation",
+      tags: new Set(["aside", "nav", "a", "button", "li"]),
+      textPattern: /(dashboard|products|orders|notification|support|logout|settings)/i
+    },
+    {
       name: "hero-copy-typography",
       tags: new Set(["section", "h1", "h2", "p"]),
       textPattern: /(ship|design|confidence|demo|figma)/i
+    },
+    {
+      name: "metrics-cards",
+      tags: new Set(["section", "article", "div", "h1", "h2", "h3", "span", "p"]),
+      textPattern: /(total|orders|today|revenue|sales|payment|methods|up from)/i
+    },
+    {
+      name: "chart-visuals",
+      tags: new Set(["canvas", "svg", "section", "div", "li", "span"]),
+      textPattern: /(chart|graph|bar|wallet|upi|banking|cards|cod)/i
+    },
+    {
+      name: "tables-lists",
+      tags: new Set(["table", "thead", "tbody", "tr", "th", "td", "section", "div"]),
+      textPattern: /(customer|order id|product|category|date|status|pending|rent|sale)/i
     },
     {
       name: "buttons-controls",
@@ -1558,17 +1750,28 @@ async function recoverSectionIssuesWithOpenRouter({ compactFigma, compactPage, p
 
   const recovered = [];
 
-  for (const section of sections) {
-    const pageElements = compactPage.elements.filter((element) => {
-      const text = String(element && element.text ? element.text : "");
-      return section.tags.has(element.tag) || section.textPattern.test(text);
-    }).slice(0, 26);
+  const sectionsWithElements = sections
+    .map((section) => {
+      const pageElements = compactPage.elements.filter((element) => {
+        const text = String(element && element.text ? element.text : "");
+        return section.tags.has(element.tag) || section.textPattern.test(text);
+      }).slice(0, REVIEW_SPEED_PROFILE.sectionPageElements);
 
-    if (!pageElements.length) {
-      continue;
-    }
+      return {
+        section,
+        pageElements
+      };
+    })
+    .filter((entry) => entry.pageElements.length > 0)
+    .sort((left, right) => right.pageElements.length - left.pageElements.length)
+    .slice(0, REVIEW_SPEED_PROFILE.recoveryMaxSections);
 
-    const figmaNodes = pickSectionFigmaNodes(compactFigma.nodes, pageElements).slice(0, 36);
+  if (!sectionsWithElements.length) {
+    return [];
+  }
+
+  const taskResults = await Promise.all(sectionsWithElements.map(async ({ section, pageElements }) => {
+    const figmaNodes = pickSectionFigmaNodes(compactFigma.nodes, pageElements).slice(0, REVIEW_SPEED_PROFILE.sectionFigmaNodes);
     const sectionPrompt = buildSectionReviewPrompt({
       sectionName: section.name,
       figmaRoot: compactFigma.root,
@@ -1578,34 +1781,67 @@ async function recoverSectionIssuesWithOpenRouter({ compactFigma, compactPage, p
     });
 
     try {
-      const sectionText = await fetchModelText(OPENROUTER_MODEL, sectionPrompt, 1200);
+      const sectionText = await withTimeout(
+        fetchModelText(OPENROUTER_MODEL, sectionPrompt, REVIEW_SPEED_PROFILE.recoverySectionMaxTokens),
+        REVIEW_SPEED_PROFILE.recoverySectionTimeoutMs,
+        `section:${section.name}`
+      );
       const sectionJson = parseLlmJson(sectionText);
-      const sectionIssues = Array.isArray(sectionJson && sectionJson.issues) ? sectionJson.issues : [];
-      recovered.push(...sectionIssues);
+      return Array.isArray(sectionJson && sectionJson.issues) ? sectionJson.issues : [];
     } catch (error) {
       logError("section-review-failed", error, {
         section: section.name
       });
+      return [];
+    }
+  }));
+
+  for (const bucket of taskResults) {
+    if (Array.isArray(bucket) && bucket.length) {
+      recovered.push(...bucket);
     }
   }
 
-  return mergeIssueLists([], recovered, 36);
+  return mergeIssueLists([], recovered, REVIEW_SPEED_PROFILE.recoveryMaxMergedIssues);
+}
+
+function withTimeout(promise, timeoutMs, label) {
+  const duration = Number(timeoutMs);
+  if (!Number.isFinite(duration) || duration <= 0) {
+    return promise;
+  }
+
+  let timeoutId;
+  const timeoutPromise = new Promise((_, reject) => {
+    timeoutId = window.setTimeout(() => {
+      reject(new Error(`${label || "operation"} timed out after ${duration}ms`));
+    }, duration);
+  });
+
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (typeof timeoutId === "number") {
+      window.clearTimeout(timeoutId);
+    }
+  });
 }
 
 function buildSectionReviewPrompt({ sectionName, figmaRoot, figmaNodes, pageElements, pageUrl }) {
+  const figmaPayload = JSON.stringify(figmaNodes || []);
+  const pagePayload = JSON.stringify(pageElements || []);
+
   return [
     "You are a senior UI engineer performing a targeted section review.",
     `Section: ${sectionName}`,
     `Current URL: ${pageUrl}`,
     "",
     "FIGMA ROOT:",
-    JSON.stringify(figmaRoot || {}, null, 2),
+    JSON.stringify(figmaRoot || {}),
     "",
     "FIGMA SECTION CANDIDATES:",
-    JSON.stringify(figmaNodes || [], null, 2),
+    figmaPayload,
     "",
     "IMPLEMENTED SECTION ELEMENTS:",
-    JSON.stringify(pageElements || [], null, 2),
+    pagePayload,
     "",
     "Return ONLY valid JSON (no markdown) exactly in this format:",
     "{",
@@ -1626,7 +1862,7 @@ function buildSectionReviewPrompt({ sectionName, figmaRoot, figmaNodes, pageElem
     "- Prioritize actionable mismatches in this section only.",
     "- Provide selectors whenever possible.",
     "- Return only defects. Do NOT include matches or confirmations.",
-    "- Return 1-10 issues if clear mismatches exist; otherwise return an empty issues array.",
+    "- Return 1-8 issues if clear mismatches exist; otherwise return an empty issues array.",
     "- Keep fixes concise and directly applicable CSS."
   ].join("\n");
 }
@@ -1756,7 +1992,7 @@ function buildStableFigmaSignature(figmaSpec) {
       gap: normalizeDimensionToken(node && node.gap)
     }))
     .sort((left, right) => stableStringify(left).localeCompare(stableStringify(right)))
-    .slice(0, 70);
+    .slice(0, 120);
 
   return {
     root: {
@@ -1786,11 +2022,11 @@ function buildStablePageSignature(pageSpec) {
     landmarks: landmarks
       .map(normalizeStableElementSignature)
       .sort(stableSort)
-      .slice(0, 40),
+      .slice(0, 70),
     elements: elements
       .map(normalizeStableElementSignature)
       .sort(stableSort)
-      .slice(0, 120)
+      .slice(0, 200)
   };
 }
 
@@ -2000,7 +2236,7 @@ function compactFigmaSpec(figmaSpec) {
       height: root.height || null,
       backgroundColor: root.backgroundColor || null
     },
-    nodes: nodes.slice(0, 110).map((node) => ({
+    nodes: nodes.slice(0, 120).map((node) => ({
       name: node.name || "",
       type: node.type || "UNKNOWN",
       depth: node.depth || 0,
@@ -2075,18 +2311,27 @@ function compactPageSpec(pageSpec) {
     title: pageSpec && pageSpec.title ? pageSpec.title : "",
     viewport: pageSpec && pageSpec.viewport ? pageSpec.viewport : null,
     elementCount: elements.length,
-    landmarks: landmarks.slice(0, 40).map(compactElement),
-    elements: elements.slice(0, 170).map(compactElement)
+    landmarks: landmarks.slice(0, 55).map(compactElement),
+    elements: elements.slice(0, 190).map(compactElement)
   };
 }
 
-function detectObviousVisualMismatches({ figmaSpec, pageSpec, maxIssues = 34 }) {
+function detectObviousVisualMismatches({ figmaSpec, pageSpec, maxIssues = 56 }) {
   const figmaNodes = Array.isArray(figmaSpec && figmaSpec.nodes) ? figmaSpec.nodes : [];
   const pageElements = Array.isArray(pageSpec && pageSpec.elements) ? pageSpec.elements : [];
   const figmaRootWidth = parseDimensionNumber(figmaSpec && figmaSpec.root && figmaSpec.root.width);
   const figmaRootHeight = parseDimensionNumber(figmaSpec && figmaSpec.root && figmaSpec.root.height);
   const viewportWidth = parseDimensionNumber(pageSpec && pageSpec.viewport && pageSpec.viewport.width);
   const viewportHeight = parseDimensionNumber(pageSpec && pageSpec.viewport && pageSpec.viewport.height);
+  const diagnostics = {
+    totalTextNodes: 0,
+    matchedTextNodes: 0,
+    missingTextNodes: 0,
+    totalContainerNodes: 0,
+    matchedContainerNodes: 0,
+    missingContainerNodes: 0,
+    generatedIssues: 0
+  };
 
   const figmaTextNodes = figmaNodes
     .filter((node) => node && node.type === "TEXT" && typeof node.text === "string" && node.text.trim())
@@ -2128,7 +2373,7 @@ function detectObviousVisualMismatches({ figmaSpec, pageSpec, maxIssues = 34 }) 
 
   const output = [];
   const seen = new Set();
-  const usedSelectors = new Set();
+  const textSelectorUsage = new Map();
 
   const pushIssue = (issue) => {
     if (!issue || typeof issue !== "object") {
@@ -2150,6 +2395,17 @@ function detectObviousVisualMismatches({ figmaSpec, pageSpec, maxIssues = 34 }) 
     output.push(issue);
   };
 
+  appendGlobalLayoutIssues({
+    output,
+    pushIssue,
+    maxIssues,
+    selector: pickGlobalLayoutSelector(pageElements),
+    figmaRootWidth,
+    figmaRootHeight,
+    viewportWidth,
+    viewportHeight
+  });
+
   const sortedFigmaTextNodes = figmaTextNodes
     .slice()
     .sort((left, right) => {
@@ -2159,15 +2415,34 @@ function detectObviousVisualMismatches({ figmaSpec, pageSpec, maxIssues = 34 }) 
       return right.normalizedText.length - left.normalizedText.length;
     });
 
+  diagnostics.totalTextNodes = sortedFigmaTextNodes.length;
+  let missingTextIssuesEmitted = 0;
+  const maxMissingTextIssues = Math.min(14, Math.max(6, Math.round(maxIssues * 0.28)));
+
   for (const figmaNode of sortedFigmaTextNodes) {
     if (output.length >= maxIssues) {
       break;
     }
 
-    const matchedPage = matchPageCandidateByText(figmaNode.normalizedText, pageByNormalizedText, pageTextCandidates, usedSelectors);
+    const matchedPage = matchPageCandidateByText(figmaNode.normalizedText, pageByNormalizedText, pageTextCandidates, textSelectorUsage);
     if (!matchedPage) {
+      diagnostics.missingTextNodes += 1;
+      if (missingTextIssuesEmitted < maxMissingTextIssues) {
+        appendMissingFigmaIssue({
+          output,
+          pushIssue,
+          maxIssues,
+          property: "missing-text-element",
+          figmaValue: figmaNode.text,
+          severity: "major",
+          reason: "Text element exists in Figma but could not be matched on the webpage."
+        });
+        missingTextIssuesEmitted += 1;
+      }
       continue;
     }
+
+    diagnostics.matchedTextNodes += 1;
 
     const styles = matchedPage.styles || {};
 
@@ -2263,7 +2538,7 @@ function detectObviousVisualMismatches({ figmaSpec, pageSpec, maxIssues = 34 }) 
       break;
     }
 
-    usedSelectors.add(matchedPage.selector);
+    incrementSelectorUsage(textSelectorUsage, matchedPage.selector);
   }
 
   const figmaContainerNodes = figmaNodes
@@ -2312,6 +2587,8 @@ function detectObviousVisualMismatches({ figmaSpec, pageSpec, maxIssues = 34 }) 
       return (right.width * right.height) - (left.width * left.height);
     });
 
+  diagnostics.totalContainerNodes = figmaContainerNodes.length;
+
   const pageContainerCandidates = pageElements
     .filter((element) => {
       const styles = element && element.styles ? element.styles : null;
@@ -2352,7 +2629,9 @@ function detectObviousVisualMismatches({ figmaSpec, pageSpec, maxIssues = 34 }) 
     }))
     .sort((left, right) => right.priority - left.priority);
 
-  const usedContainerSelectors = new Set(usedSelectors);
+  const usedContainerSelectors = new Set(Array.from(textSelectorUsage.keys()));
+  let missingContainerIssuesEmitted = 0;
+  const maxMissingContainerIssues = Math.min(12, Math.max(4, Math.round(maxIssues * 0.22)));
 
   for (const figmaContainer of figmaContainerNodes) {
     if (output.length >= maxIssues) {
@@ -2361,8 +2640,23 @@ function detectObviousVisualMismatches({ figmaSpec, pageSpec, maxIssues = 34 }) 
 
     const matchedContainer = pickBestContainerCandidate(figmaContainer, pageContainerCandidates, usedContainerSelectors);
     if (!matchedContainer) {
+      diagnostics.missingContainerNodes += 1;
+      if (missingContainerIssuesEmitted < maxMissingContainerIssues) {
+        appendMissingFigmaIssue({
+          output,
+          pushIssue,
+          maxIssues,
+          property: "missing-container-element",
+          figmaValue: figmaContainer.name || formatPxValue(figmaContainer.width),
+          severity: "major",
+          reason: "Container component from Figma could not be found on the webpage layout."
+        });
+        missingContainerIssuesEmitted += 1;
+      }
       continue;
     }
+
+    diagnostics.matchedContainerNodes += 1;
 
     appendContainerStyleIssue({
       output,
@@ -2503,7 +2797,89 @@ function detectObviousVisualMismatches({ figmaSpec, pageSpec, maxIssues = 34 }) 
     usedContainerSelectors.add(matchedContainer.selector);
   }
 
-  return output.slice(0, maxIssues);
+  const slicedIssues = output.slice(0, maxIssues);
+  diagnostics.generatedIssues = slicedIssues.length;
+
+  return {
+    issues: slicedIssues,
+    diagnostics
+  };
+}
+
+function appendGlobalLayoutIssues({
+  output,
+  pushIssue,
+  maxIssues,
+  selector,
+  figmaRootWidth,
+  figmaRootHeight,
+  viewportWidth,
+  viewportHeight
+}) {
+  if (output.length >= maxIssues) {
+    return;
+  }
+
+  const figmaWidth = Number(figmaRootWidth);
+  const pageWidth = Number(viewportWidth);
+  if (Number.isFinite(figmaWidth) && figmaWidth > 0 && Number.isFinite(pageWidth) && pageWidth > 0) {
+    const widthDelta = Math.abs(figmaWidth - pageWidth);
+    const widthThreshold = Math.max(64, Math.max(figmaWidth, pageWidth) * 0.09);
+    if (widthDelta > widthThreshold) {
+      pushIssue({
+        property: "viewport-width",
+        figmaValue: formatPxValue(figmaWidth),
+        implementedValue: formatPxValue(pageWidth),
+        severity: "major",
+        reason: "Overall page width differs strongly from Figma, so multiple spacing/layout mismatches are expected.",
+        fix: "/* Align wrapper/max-width and responsive breakpoints to Figma frame width */",
+        selector: selector || ""
+      });
+    }
+  }
+
+  if (output.length >= maxIssues) {
+    return;
+  }
+
+  const figmaHeight = Number(figmaRootHeight);
+  const pageHeight = Number(viewportHeight);
+  if (Number.isFinite(figmaHeight) && figmaHeight > 0 && Number.isFinite(pageHeight) && pageHeight > 0) {
+    const heightDelta = Math.abs(figmaHeight - pageHeight);
+    const heightThreshold = Math.max(80, Math.max(figmaHeight, pageHeight) * 0.12);
+    if (heightDelta > heightThreshold) {
+      pushIssue({
+        property: "viewport-height",
+        figmaValue: formatPxValue(figmaHeight),
+        implementedValue: formatPxValue(pageHeight),
+        severity: "minor",
+        reason: "Viewport/frame height differs from Figma and can shift vertical spacing in many sections.",
+        fix: "/* Validate page section heights and vertical spacing against Figma frame */",
+        selector: selector || ""
+      });
+    }
+  }
+}
+
+function pickGlobalLayoutSelector(pageElements) {
+  const elements = Array.isArray(pageElements) ? pageElements : [];
+  const sorted = elements
+    .filter((element) => element && element.selector)
+    .slice()
+    .sort((left, right) => {
+      const leftPriority = Number.isFinite(Number(left.priority)) ? Number(left.priority) : 0;
+      const rightPriority = Number.isFinite(Number(right.priority)) ? Number(right.priority) : 0;
+      return rightPriority - leftPriority;
+    });
+
+  for (const element of sorted) {
+    const selector = String(element.selector || "").trim();
+    if (selector && !isTooBroadSelector(selector)) {
+      return selector;
+    }
+  }
+
+  return "";
 }
 
 function appendTextStyleIssue({ output, pushIssue, maxIssues, selector, property, figmaValue, implementedValue, severity, reason }) {
@@ -2555,6 +2931,27 @@ function appendContainerStyleIssue({ output, pushIssue, maxIssues, selector, pro
     reason,
     fix: `${property}: ${expected};`,
     selector
+  });
+}
+
+function appendMissingFigmaIssue({ output, pushIssue, maxIssues, property, figmaValue, severity, reason }) {
+  if (output.length >= maxIssues) {
+    return;
+  }
+
+  const expected = String(figmaValue || "").trim();
+  if (!expected) {
+    return;
+  }
+
+  pushIssue({
+    property: String(property || "missing-element"),
+    figmaValue: expected,
+    implementedValue: "not found on page",
+    severity: normalizeSeverity(severity),
+    reason: String(reason || "Figma element not found on webpage."),
+    fix: "/* Implement missing Figma element or verify mapping context */",
+    selector: ""
   });
 }
 
@@ -2809,23 +3206,113 @@ function normalizeTextForVisualMatch(input) {
   return value;
 }
 
-function matchPageCandidateByText(normalizedText, pageByNormalizedText, pageTextCandidates, usedSelectors) {
+function incrementSelectorUsage(selectorUsageMap, selector) {
+  const key = String(selector || "").trim();
+  if (!key) {
+    return;
+  }
+
+  const current = Number(selectorUsageMap.get(key) || 0);
+  selectorUsageMap.set(key, current + 1);
+}
+
+function getSelectorUsage(selectorUsageMap, selector) {
+  const key = String(selector || "").trim();
+  if (!key) {
+    return 0;
+  }
+  return Number(selectorUsageMap.get(key) || 0);
+}
+
+function computeNormalizedTextSimilarity(left, right) {
+  const a = String(left || "").trim();
+  const b = String(right || "").trim();
+  if (!a || !b) {
+    return 0;
+  }
+
+  if (a === b) {
+    return 1;
+  }
+
+  if ((a.includes(b) || b.includes(a)) && Math.min(a.length, b.length) >= 6) {
+    return 0.93;
+  }
+
+  const tokensA = a.split(" ").filter((token) => token.length >= 3);
+  const tokensB = b.split(" ").filter((token) => token.length >= 3);
+  if (!tokensA.length || !tokensB.length) {
+    return 0;
+  }
+
+  const setB = new Set(tokensB);
+  let intersection = 0;
+  for (const token of tokensA) {
+    if (setB.has(token)) {
+      intersection += 1;
+    }
+  }
+
+  const union = new Set([...tokensA, ...tokensB]).size;
+  const jaccard = union > 0 ? intersection / union : 0;
+  const containment = intersection / Math.max(1, Math.min(tokensA.length, tokensB.length));
+
+  return Math.max(jaccard, containment * 0.92);
+}
+
+function matchPageCandidateByText(normalizedText, pageByNormalizedText, pageTextCandidates, selectorUsageMap) {
   if (!normalizedText) {
     return null;
   }
 
+  const maxSelectorReuse = 2;
   const directMatches = pageByNormalizedText.get(normalizedText) || [];
+
+  // Pass 1: prefer unused exact text matches.
   for (const candidate of directMatches) {
-    if (!usedSelectors.has(candidate.selector)) {
+    if (getSelectorUsage(selectorUsageMap, candidate.selector) === 0) {
       return candidate;
     }
+  }
+
+  // Pass 2: allow exact-text selector reuse to avoid false "missing" on repeated/related text.
+  for (const candidate of directMatches) {
+    if (getSelectorUsage(selectorUsageMap, candidate.selector) < maxSelectorReuse) {
+      return candidate;
+    }
+  }
+
+  // Pass 3: fuzzy match using normalized token overlap.
+  let bestCandidate = null;
+  let bestSimilarity = 0;
+  for (const candidate of pageTextCandidates) {
+    const usage = getSelectorUsage(selectorUsageMap, candidate.selector);
+    if (usage >= maxSelectorReuse) {
+      continue;
+    }
+
+    const similarity = computeNormalizedTextSimilarity(normalizedText, candidate.normalizedText);
+    if (similarity < 0.86) {
+      continue;
+    }
+
+    const priorityBoost = Number.isFinite(Number(candidate.priority)) ? Number(candidate.priority) / 10000 : 0;
+    const weighted = similarity + priorityBoost;
+    if (weighted > bestSimilarity) {
+      bestSimilarity = weighted;
+      bestCandidate = candidate;
+    }
+  }
+
+  if (bestCandidate) {
+    return bestCandidate;
   }
 
   // Fallback: prefix containment for truncated long strings from page snapshots.
   if (normalizedText.length >= 12) {
     const prefix = normalizedText.slice(0, 36);
     for (const candidate of pageTextCandidates) {
-      if (usedSelectors.has(candidate.selector)) {
+      if (getSelectorUsage(selectorUsageMap, candidate.selector) >= maxSelectorReuse) {
         continue;
       }
       if (candidate.normalizedText.startsWith(prefix) || prefix.startsWith(candidate.normalizedText.slice(0, 24))) {

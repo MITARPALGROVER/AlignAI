@@ -1,5 +1,10 @@
 # Added by code-review-graph
 .code-review-graph/
+.vscode/
+.idea/
+
+# TypeScript
+*.tsbuildinfo
 
 # Dependencies
 node_modules/
@@ -12,15 +17,19 @@ build/
 
 # Testing
 coverage/
+ppt-img/
 
 # Environment Variables
 .env
 .env.local
+.env.*
 
 # Unpacked Extensions / Assets
 *.zip
 *.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
 .DS_Store
 PITCH_SCRIPT.md
-service-design-page.html
-figma-test-page.html
+presentation.html

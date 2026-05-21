@@ -198,7 +198,7 @@
           landmarks.push(normalized);
         }
 
-        if (elements.length >= 520) {
+        if (elements.length >= 760) {
           break;
         }
       }
@@ -206,8 +206,8 @@
       elements.sort((a, b) => b.priority - a.priority);
       landmarks.sort((a, b) => b.priority - a.priority);
 
-      const prioritizedElements = elements.slice(0, 240);
-      const prioritizedLandmarks = landmarks.slice(0, 80);
+      const prioritizedElements = elements.slice(0, 360);
+      const prioritizedLandmarks = landmarks.slice(0, 120);
 
       return {
         ok: true,
@@ -284,47 +284,108 @@
       };
     }
 
-    const element = resolveBestElementBySelector(selector);
+    const match = resolveBestElementBySelector(selector);
+    const element = match && match.element ? match.element : null;
     if (!element) {
       logError("highlight element not found", new Error("Selector did not match an element"), { selector });
       return {
         ok: false,
-        error: "Element not found on this page. Check your CSS selector."
+        error: "Element not found on this page. Try rerunning review to refresh selectors."
       };
+    }
+
+    try {
+      element.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+        inline: "nearest"
+      });
+    } catch {
+      // Ignore scroll failures and continue highlighting.
     }
 
     const originalOutline = element.style.outline;
     const originalOutlineOffset = element.style.outlineOffset;
     const originalTransition = element.style.transition;
+    const originalBoxShadow = element.style.boxShadow;
 
-    element.style.transition = "outline 120ms ease-in-out";
+    element.style.transition = "outline 120ms ease-in-out, box-shadow 120ms ease-in-out";
     element.style.outline = "3px solid #ef4444";
     element.style.outlineOffset = "2px";
+    element.style.boxShadow = "0 0 0 5px rgba(239, 68, 68, 0.25)";
 
     window.setTimeout(() => {
       element.style.outline = originalOutline;
       element.style.outlineOffset = originalOutlineOffset;
       element.style.transition = originalTransition;
-    }, 500);
+      element.style.boxShadow = originalBoxShadow;
+    }, 1600);
 
-    return { ok: true };
+    return {
+      ok: true,
+      selector: match && match.matchedSelector ? match.matchedSelector : selector
+    };
   }
 
   function resolveBestElementBySelector(selector) {
-    let candidates = [];
-    try {
-      candidates = Array.from(document.querySelectorAll(selector));
-    } catch {
+    if (!selector || typeof selector !== "string") {
       return null;
     }
 
-    const visible = candidates.filter((element) => isVisibleElement(element));
-    if (!visible.length) {
-      return null;
+    const selectorVariants = buildSelectorVariants(selector);
+    for (const variant of selectorVariants) {
+      let candidates = [];
+      try {
+        candidates = Array.from(document.querySelectorAll(variant));
+      } catch {
+        continue;
+      }
+
+      const visible = candidates.filter((element) => isVisibleElement(element));
+      if (!visible.length) {
+        continue;
+      }
+
+      visible.sort((a, b) => scoreElementForHighlight(b) - scoreElementForHighlight(a));
+      return {
+        element: visible[0] || null,
+        matchedSelector: variant
+      };
     }
 
-    visible.sort((a, b) => scoreElementForHighlight(b) - scoreElementForHighlight(a));
-    return visible[0] || null;
+    return null;
+  }
+
+  function buildSelectorVariants(selector) {
+    const base = String(selector || "").trim();
+    if (!base) {
+      return [];
+    }
+
+    const variants = new Set();
+    variants.add(base);
+
+    const withoutPseudoIndex = base
+      .replace(/:nth-of-type\(\d+\)/gi, "")
+      .replace(/:nth-child\(\d+\)/gi, "")
+      .replace(/::?[a-z-]+(\([^)]*\))?/gi, "");
+
+    const normalizedCombinators = withoutPseudoIndex.replace(/\s*>\s*/g, " ").replace(/\s+/g, " ").trim();
+    if (normalizedCombinators) {
+      variants.add(normalizedCombinators);
+    }
+
+    const withoutClasses = normalizedCombinators.replace(/\.[a-z0-9_-]+/gi, "").replace(/\s+/g, " ").trim();
+    if (withoutClasses) {
+      variants.add(withoutClasses);
+    }
+
+    const firstSegment = normalizedCombinators.split(",")[0].trim();
+    if (firstSegment) {
+      variants.add(firstSegment);
+    }
+
+    return Array.from(variants).filter(Boolean);
   }
 
   function isVisibleElement(element) {
@@ -347,7 +408,16 @@
 
   function scoreElementForHighlight(element) {
     const rect = element.getBoundingClientRect();
-    let score = rect.width * rect.height;
+    const area = rect.width * rect.height;
+    let score = Math.min(120000, area * 0.35);
+
+    if (area > 280000) {
+      score -= Math.min(140000, area * 0.12);
+    }
+
+    if (area >= 800 && area <= 220000) {
+      score += 60000;
+    }
 
     if (rect.top >= 0 && rect.top <= window.innerHeight) {
       score += 450000;
@@ -364,6 +434,13 @@
     if (element.classList && element.classList.length) {
       score += 8000;
     }
+
+    const centerX = window.innerWidth / 2;
+    const centerY = window.innerHeight / 2;
+    const elementCenterX = rect.left + (rect.width / 2);
+    const elementCenterY = rect.top + (rect.height / 2);
+    const distance = Math.hypot(elementCenterX - centerX, elementCenterY - centerY);
+    score -= Math.min(180000, distance * 110);
 
     return score;
   }
