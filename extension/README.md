@@ -1,68 +1,43 @@
-# AlignAI UI Review Assistant Extension
+# AlignAI
 
-AlignAI is a Manifest V3 Chrome extension that helps engineers compare an implemented UI against a Figma reference image and quickly spot visual regressions. It captures the active tab, analyzes pixel-level mismatches, annotates issues, and produces a prioritized fix plan.
+AlignAI is a Manifest V3 Chrome extension for comparing a selected Figma node against the live DOM of the current website. It extracts page styles and structure, compares them with Figma data, and highlights actionable UI mismatches directly on the page.
 
-## What it does
+## What It Does
 
-- Compares a Figma reference image to a live screenshot of the current tab
-- Detects mismatches (layout, spacing, typography, color, and component state)
-- Scores and prioritizes issues by severity
-- Renders annotation overlays directly on the screenshot
-- Generates a practical, ordered fix plan
+- Reads a Figma frame or node URL using a Figma API token.
+- Inspects the active tab's DOM, computed styles, layout, text, and selectors.
+- Uses OpenRouter plus deterministic checks to find visual mismatches.
+- Shows a match score, prioritized issue list, selector hints, and suggested fixes.
+- Renders in-page overlays so issues can be reviewed in context.
 
-## Quick start
+## Quick Start
 
-1. Install dependencies: `npm install`
-2. Build the extension: `npm run build`
-3. Load the unpacked extension:
-   - Open `chrome://extensions`
-   - Enable Developer mode
-   - Click Load unpacked
-   - Select the `extension/dist` folder
-4. Run tests (optional): `npm run test`
+1. Open `chrome://extensions`.
+2. Enable Developer mode.
+3. Click Load unpacked.
+4. Select this `extension` folder.
+5. Open a target website, launch AlignAI, add your Figma URL and API keys, then run a review.
 
-## Usage flow
+## Main Files
 
-1. Upload the Figma reference image.
-2. Capture the implemented screen from the active tab.
-3. Run the review to see a score, annotations, and a fix plan.
-4. Optionally reload the last review from extension storage.
+- `manifest.json` - Chrome extension manifest.
+- `popup.html` / `popup.js` - Extension popup, settings, review flow, and results panel.
+- `content.js` - DOM/style extraction and element highlighting on the active page.
+- `overlay.js` - On-page annotations and review drawer.
+- `background.js` - Extension UI opening fallback.
+- `styles/` - Styling for the popup, landing page, overlay, and presentation page.
+- `icons/` - Extension icon assets.
 
-## Scripts
+## Web Pages
 
-- `npm run build` - Compile TypeScript and copy manifest assets into `dist/`.
-- `npm run dev` - Watch mode for TypeScript compilation.
-- `npm run typecheck` - Type-check without emitting output.
-- `npm run test` - Run unit tests once.
-- `npm run test:watch` - Run tests in watch mode.
-
-## Runtime messaging API
-
-The popup communicates with the background service worker using these message types:
-
-- `capture-visible-tab`
-- `save-last-review`
-- `get-last-review`
+- `index.html` - Public/dashboard-style project page.
+- `testing-figma.html` - Test webpage for running review comparisons.
+- `presentation.html` - Presentation/demo page.
+- `ppt-img/` - Presentation image assets.
 
 ## Permissions
 
-The extension currently requires:
+The extension uses:
 
 - `activeTab`, `scripting`, `storage`, `tabs`
 - Host permissions for `https://api.figma.com/*` and `https://openrouter.ai/*`
-
-## Project structure
-
-- `src/popup/index.ts` - Popup UI logic, review flow, and annotation rendering.
-- `src/background/index.ts` - Tab capture and review persistence.
-- `src/domain/review/uiDiffEngine.ts` - Block-based visual comparison and mismatch classification.
-- `src/domain/review/aiSuggestionEngine.ts` - Issue prioritization and fix-plan generation.
-
-## Build output
-
-The compiled extension is emitted to `dist/` and should be loaded into Chrome as an unpacked extension.
-
-## Notes
-
-- The current review flow is image-based; it does not require DOM inspection.
-- Reference images should be exported from Figma at the same scale as the implementation for best results.

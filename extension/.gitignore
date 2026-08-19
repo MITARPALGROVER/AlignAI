@@ -3,9 +3,6 @@
 .vscode/
 .idea/
 
-# TypeScript
-*.tsbuildinfo
-
 # Dependencies
 node_modules/
 
@@ -17,7 +14,6 @@ build/
 
 # Testing
 coverage/
-ppt-img/
 
 # Environment Variables
 .env
@@ -31,5 +27,3 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 .DS_Store
-PITCH_SCRIPT.md
-presentation.html
